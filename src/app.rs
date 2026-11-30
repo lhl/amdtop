@@ -95,6 +95,30 @@ struct DiscoveredDevices {
     npu_info: Option<NpuInfo>,
 }
 
+/// `libamdgpu_top` reports GPU activity from the PPSM `average_*_activity`
+/// fields of the `gpu_metrics` sysfs file. For devices whose `gpu_metrics`
+/// header uses format revision 2 (e.g. the Steam Deck's VANGOGH dGPU) it
+/// assumes an APU and divides those values by 100, so real utilization is
+/// collapsed to 0% even at full load.
+///
+/// The kernel's `*_busy_percent` sysfs attributes are authoritative (0-100)
+/// and are correct on the Deck, so prefer them and fall back to the PPSM
+/// value only when an attribute is absent (e.g. `mem_busy_percent` does not
+/// exist on the Deck).
+fn corrected_activity(app: &AppAmdgpuTop) -> stat::GpuActivity {
+    let base = Path::new(&app.device_path.sysfs_path);
+    let from_sysfs = |name: &str| -> Option<u16> {
+        fs::read_to_string(base.join(name))
+            .ok()
+            .and_then(|s| s.trim().parse().ok())
+    };
+    stat::GpuActivity {
+        gfx: from_sysfs("gpu_busy_percent").or(app.stat.activity.gfx),
+        umc: from_sysfs("mem_busy_percent").or(app.stat.activity.umc),
+        media: from_sysfs("vcn_busy_percent").or(app.stat.activity.media),
+    }
+}
+
 impl App {
     pub fn init() -> Self {
         let DiscoveredDevices {
@@ -219,6 +243,11 @@ impl App {
             device_activated |= gpu.try_activate();
             if let Some(app) = gpu.app.as_mut() {
                 app.update(interval);
+                // Restore the authoritative *_busy_percent activity that
+                // libamdgpu_top mis-scales to 0% on dGPUs (e.g. the Steam
+                // Deck); see `corrected_activity`.
+                let fixed = corrected_activity(app);
+                app.stat.activity = fixed;
             }
         }
         send_process_targets_after_activation(&self.process_index_sender, device_activated, || {
