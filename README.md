@@ -24,8 +24,8 @@ layout.
 - **CPU section, btop-style**: per-core grid with braille history mini-graphs,
   package temp/power, load average, plus system MEM/SWP
 - **Multi-GPU**: one band per device, labeled by index + PCI bus-id
-- **APU-aware memory**: shows the real GTT (unified system RAM) pool on APUs,
-  VRAM on discrete cards — both labeled `MEM`
+- **APU-aware memory**: shows the VRAM carve-out plus GTT (shared system
+  RAM) on APUs, VRAM on discrete cards — both labeled `MEM`
 - **Adaptive memory-bandwidth telemetry**: shows memory-controller utilization
   where available alongside SoC DRAM read/write throughput on supported APUs
 - **XDNA NPU**: presence detection on `/sys/class/accel`; device utilization, clock, and power from the APU's `gpu_metrics` table; per-context utilization when the `amdxdna` driver exposes DRM fdinfo busy time

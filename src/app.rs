@@ -710,8 +710,8 @@ fn npu_busy(
     }
 }
 
-/// APU-aware memory usage. APUs use the GTT (system RAM) pool; discrete GPUs
-/// use VRAM.
+/// APU-aware memory usage. APUs can allocate from both their VRAM carve-out and
+/// the GTT (system RAM) pool, so report the two combined; discrete GPUs use VRAM.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MemInfo {
     pub percent: f64,
@@ -729,7 +729,11 @@ pub fn gpu_mem_info(app: &AppAmdgpuTop) -> MemInfo {
 }
 
 fn memory_info(is_apu: bool, vram: (u64, u64), gtt: (u64, u64)) -> MemInfo {
-    let (used_bytes, total_bytes) = if is_apu { gtt } else { vram };
+    let (used_bytes, total_bytes) = if is_apu {
+        (vram.0.saturating_add(gtt.0), vram.1.saturating_add(gtt.1))
+    } else {
+        vram
+    };
     let percent = if total_bytes == 0 {
         0.0
     } else {
@@ -942,18 +946,29 @@ mod tests {
     }
 
     #[test]
-    fn memory_info_selects_gtt_for_apus_and_vram_for_discrete_gpus() {
+    fn memory_info_combines_vram_and_gtt_for_apus_only() {
         let apu = memory_info(true, (10, 100), (20, 200));
         let discrete = memory_info(false, (10, 100), (20, 200));
 
         assert_eq!(
             (apu.used_bytes, apu.total_bytes, apu.percent),
-            (20, 200, 10.0)
+            (30, 300, 10.0)
         );
         assert_eq!(
             (discrete.used_bytes, discrete.total_bytes, discrete.percent),
             (10, 100, 10.0)
         );
+    }
+
+    #[test]
+    fn memory_info_counts_a_large_dedicated_apu_carve_out() {
+        // Strix Halo with 64 GiB dedicated to the GPU: models load into VRAM
+        // while GTT, half of the remaining system memory, stays almost empty.
+        const GIB: u64 = 1 << 30;
+        let memory = memory_info(true, (58 * GIB, 64 * GIB), (109 << 20, 32 * GIB));
+
+        assert_eq!(memory.used_bytes, 58 * GIB + (109 << 20));
+        assert_eq!(memory.total_bytes, 96 * GIB);
     }
 
     #[test]
