@@ -3,7 +3,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::symbols::border;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph};
+use ratatui::widgets::{Block, Borders, Clear, Padding, Paragraph};
 
 use crate::theme::Theme;
 
@@ -26,15 +26,22 @@ const KEY_WIDTH: usize = 17;
 const COLUMN_WIDTH: usize = 39;
 
 pub(super) fn draw(f: &mut Frame, theme: &Theme) {
-    let mut columns = 1;
-    if usize::from(f.area().height) < KEYS.len() + 2 {
-        columns = 2;
-    }
+    let screen = f.area();
+    // Borders, the version, and blank lines around it and above the keys.
+    let spaced = |rows: usize| rows + 6 <= usize::from(screen.height);
+    let columns = if spaced(KEYS.len()) || screen.width < 80 {
+        1
+    } else {
+        2
+    };
     let rows = KEYS.len().div_ceil(columns);
+    let blank = usize::from(spaced(rows));
+    // Two columns need all 80 columns, so only one gets side margins.
+    let margin = if columns == 1 { 1 } else { 0 };
     let area = centered(
-        f.area(),
-        (COLUMN_WIDTH * columns + 2) as u16,
-        rows as u16 + 2,
+        screen,
+        (COLUMN_WIDTH * columns + 3 * margin + 2) as u16,
+        (rows + 3 * blank + 3) as u16,
     );
     let mut style = Style::default().fg(theme.main_fg());
     if let Some(bg) = theme.main_bg() {
@@ -44,25 +51,39 @@ pub(super) fn draw(f: &mut Frame, theme: &Theme) {
         .fg(theme.hi_fg())
         .add_modifier(Modifier::BOLD);
     let action_width = COLUMN_WIDTH - KEY_WIDTH - 1;
-    let lines = (0..rows)
-        .map(|row| {
-            KEYS.iter()
-                .skip(row)
-                .step_by(rows)
-                .flat_map(|(key, action)| {
-                    [
-                        Span::styled(format!(" {key:<KEY_WIDTH$}"), key_style),
-                        Span::raw(format!("{action:<action_width$}")),
-                    ]
-                })
-                .collect::<Line>()
-        })
-        .collect::<Vec<_>>();
+    let keys = (0..rows).map(|row| {
+        KEYS.iter()
+            .skip(row)
+            .step_by(rows)
+            .flat_map(|(key, action)| {
+                [
+                    Span::styled(format!(" {key:<KEY_WIDTH$}"), key_style),
+                    Span::raw(format!("{action:<action_width$}")),
+                ]
+            })
+            .collect::<Line>()
+    });
+    let version = Line::styled(
+        concat!(
+            " v",
+            env!("CARGO_PKG_VERSION"),
+            "  ",
+            env!("CARGO_PKG_REPOSITORY")
+        ),
+        Style::default().fg(theme.inactive_fg()),
+    );
+    let spacer = || std::iter::repeat_n(Line::default(), blank);
+    let lines: Vec<_> = spacer()
+        .chain(keys)
+        .chain(spacer())
+        .chain([version])
+        .collect();
     f.render_widget(Clear, area);
     f.render_widget(
         Paragraph::new(lines).style(style).block(
             Block::default()
                 .borders(Borders::ALL)
+                .padding(Padding::left(margin as u16))
                 .border_set(border::ROUNDED)
                 .border_style(Style::default().fg(theme.hi_fg()))
                 .title(" Keys ")
@@ -112,6 +133,8 @@ mod tests {
             .collect();
 
         assert!(text.contains(" Esc to close "));
+        assert!(text.contains(concat!("v", env!("CARGO_PKG_VERSION"))));
+        assert!(text.contains("https://github.com/lhl/amdtop"));
         for (key, action) in KEYS {
             assert!(text.contains(key), "{key}");
             assert!(text.contains(action), "{action}");
