@@ -36,6 +36,9 @@ layout.
 - nvitop-style fixed-track gauges with aligned numeric columns; braille area
   graphs with theme-gradient fills
 
+See the [0.4.0 roadmap](docs/ROADMAP-0.4.0.md) for planned snapshot, memory
+and process inspection features.
+
 ## Install
 
 Requires **Rust 1.88 or newer** and **`libdrm` development headers**, plus an
