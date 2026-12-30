@@ -15,9 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Count both the VRAM carve-out and GTT in APU memory usage. Systems with a
-  large dedicated GPU allocation showed only the GTT pool, hiding most of the
-  memory in use.
+- Show dedicated VRAM in APU memory usage, which counted only GTT. APUs with
+  more than 1 GiB of dedicated VRAM get separate VRAM and GTT gauges, and the
+  memory graph and collapsed view follow whichever pool is fullest. Others show
+  the two combined.
 - Fix GPU utilization stuck at 0% on the Steam Deck.
 - Show NPU utilization from the APU's `gpu_metrics` table when amdxdna fdinfo
   has no busy-time counter that `libamdgpu_top` can parse, as with the in-tree

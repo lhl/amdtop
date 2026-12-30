@@ -314,7 +314,7 @@ impl App {
             if let Some(app) = gpu.app.as_ref() {
                 let gfx = app.stat.activity.gfx.unwrap_or(0) as u64;
                 gpu.hist_gpu.push(gfx);
-                let memory = gpu_mem_info(app);
+                let memory = GpuMemory::from_app(app).fullest();
                 gpu.hist_mem.push(memory.percent.round() as u64);
             }
         }
@@ -710,39 +710,84 @@ fn npu_busy(
     }
 }
 
-/// APU-aware memory usage. APUs can allocate from both their VRAM carve-out and
-/// the GTT (system RAM) pool, so report the two combined; discrete GPUs use VRAM.
+/// APUs with more dedicated VRAM than this show VRAM and GTT separately.
+const SEPARATE_POOLS_MIN_VRAM: u64 = 1 << 30;
+
+/// Usage of one GPU memory pool, or of several combined.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct MemInfo {
+pub struct MemPool {
+    pub label: &'static str,
     pub percent: f64,
     pub used_bytes: u64,
     pub total_bytes: u64,
 }
 
-pub fn gpu_mem_info(app: &AppAmdgpuTop) -> MemInfo {
-    let usage = &app.stat.vram_usage.0;
-    memory_info(
-        app.device_info.is_apu,
-        (usage.vram.heap_usage, usage.vram.usable_heap_size),
-        (usage.gtt.heap_usage, usage.gtt.usable_heap_size),
-    )
+impl MemPool {
+    fn new(label: &'static str, (used_bytes, total_bytes): (u64, u64)) -> Self {
+        let percent = if total_bytes == 0 {
+            0.0
+        } else {
+            (used_bytes as f64 / total_bytes as f64 * 100.0).clamp(0.0, 100.0)
+        };
+        Self {
+            label,
+            percent,
+            used_bytes,
+            total_bytes,
+        }
+    }
 }
 
-fn memory_info(is_apu: bool, vram: (u64, u64), gtt: (u64, u64)) -> MemInfo {
-    let (used_bytes, total_bytes) = if is_apu {
-        (vram.0.saturating_add(gtt.0), vram.1.saturating_add(gtt.1))
-    } else {
-        vram
-    };
-    let percent = if total_bytes == 0 {
-        0.0
-    } else {
-        (used_bytes as f64 / total_bytes as f64 * 100.0).clamp(0.0, 100.0)
-    };
-    MemInfo {
-        percent,
-        used_bytes,
-        total_bytes,
+/// GPU memory as shown in the GPU section.
+///
+/// Discrete GPUs report VRAM. APUs allocate from both a VRAM carve-out and GTT
+/// (shared system RAM). With a small carve-out the two are combined. A large
+/// one is a separate pool that can fill up on its own, which a combined total
+/// would hide, so it is reported beside GTT.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GpuMemory {
+    pub primary: MemPool,
+    pub gtt: Option<MemPool>,
+}
+
+impl GpuMemory {
+    pub(crate) fn new(is_apu: bool, vram: (u64, u64), gtt: (u64, u64)) -> Self {
+        if !is_apu {
+            return Self {
+                primary: MemPool::new("MEM", vram),
+                gtt: None,
+            };
+        }
+        if vram.1 > SEPARATE_POOLS_MIN_VRAM {
+            return Self {
+                primary: MemPool::new("VRAM", vram),
+                gtt: Some(MemPool::new("GTT", gtt)),
+            };
+        }
+        Self {
+            primary: MemPool::new(
+                "MEM",
+                (vram.0.saturating_add(gtt.0), vram.1.saturating_add(gtt.1)),
+            ),
+            gtt: None,
+        }
+    }
+
+    pub fn from_app(app: &AppAmdgpuTop) -> Self {
+        let usage = &app.stat.vram_usage.0;
+        Self::new(
+            app.device_info.is_apu,
+            (usage.vram.heap_usage, usage.vram.usable_heap_size),
+            (usage.gtt.heap_usage, usage.gtt.usable_heap_size),
+        )
+    }
+
+    /// The pool closest to full, for views with room for only one value.
+    pub fn fullest(&self) -> MemPool {
+        match self.gtt {
+            Some(gtt) if gtt.percent > self.primary.percent => gtt,
+            _ => self.primary,
+        }
     }
 }
 
@@ -754,7 +799,7 @@ mod tests {
     use libamdgpu_top::stat::GpuActivity;
 
     use super::{
-        FdinfoProbe, NpuInfo, NpuTelemetry, activate_if_awake, corrected_activity, memory_info,
+        FdinfoProbe, GpuMemory, NpuInfo, NpuTelemetry, activate_if_awake, corrected_activity,
         npu_busy, pair_by_key, parse_fdinfo_probe, parse_process_rss_kb, same_npu_device,
         send_process_targets_after_activation,
     };
@@ -945,30 +990,57 @@ mod tests {
         assert_eq!(receiver.recv().unwrap(), vec![1, 2]);
     }
 
+    const GIB: u64 = 1 << 30;
+
     #[test]
-    fn memory_info_combines_vram_and_gtt_for_apus_only() {
-        let apu = memory_info(true, (10, 100), (20, 200));
-        let discrete = memory_info(false, (10, 100), (20, 200));
+    fn small_apu_carve_outs_are_combined_with_gtt() {
+        let half_gib = GIB / 2;
+        let memory = GpuMemory::new(true, (half_gib, half_gib), (31 * GIB + half_gib, 117 * GIB));
+
+        assert_eq!(memory.gtt, None);
+        assert_eq!(memory.primary.label, "MEM");
+        assert_eq!(memory.primary.used_bytes, 32 * GIB);
+        assert_eq!(memory.primary.total_bytes, 117 * GIB + half_gib);
+        // The threshold itself still counts as small.
+        assert_eq!(GpuMemory::new(true, (0, GIB), (0, GIB)).gtt, None);
+    }
+
+    #[test]
+    fn large_apu_carve_outs_are_reported_beside_gtt() {
+        // Issue #6: Strix Halo with 64 GiB of 128 GiB dedicated to the GPU.
+        let memory = GpuMemory::new(true, (58 * GIB, 64 * GIB), (109 << 20, 32 * GIB));
+        let gtt = memory.gtt.expect("separate GTT pool");
 
         assert_eq!(
-            (apu.used_bytes, apu.total_bytes, apu.percent),
-            (30, 300, 10.0)
+            (
+                memory.primary.label,
+                memory.primary.used_bytes,
+                memory.primary.total_bytes
+            ),
+            ("VRAM", 58 * GIB, 64 * GIB)
         );
         assert_eq!(
-            (discrete.used_bytes, discrete.total_bytes, discrete.percent),
-            (10, 100, 10.0)
+            (gtt.label, gtt.used_bytes, gtt.total_bytes),
+            ("GTT", 109 << 20, 32 * GIB)
         );
     }
 
     #[test]
-    fn memory_info_counts_a_large_dedicated_apu_carve_out() {
-        // Strix Halo with 64 GiB dedicated to the GPU: models load into VRAM
-        // while GTT, half of the remaining system memory, stays almost empty.
-        const GIB: u64 = 1 << 30;
-        let memory = memory_info(true, (58 * GIB, 64 * GIB), (109 << 20, 32 * GIB));
+    fn discrete_gpus_report_only_vram() {
+        let memory = GpuMemory::new(false, (8 * GIB, 16 * GIB), (GIB, 64 * GIB));
 
-        assert_eq!(memory.used_bytes, 58 * GIB + (109 << 20));
-        assert_eq!(memory.total_bytes, 96 * GIB);
+        assert_eq!(memory.gtt, None);
+        assert_eq!(memory.primary.label, "MEM");
+        assert_eq!(memory.primary.percent, 50.0);
+    }
+
+    #[test]
+    fn single_value_views_follow_the_fullest_pool() {
+        let vram_full = GpuMemory::new(true, (58 * GIB, 64 * GIB), (GIB, 32 * GIB));
+        let gtt_full = GpuMemory::new(true, (GIB, 64 * GIB), (30 * GIB, 32 * GIB));
+
+        assert_eq!(vram_full.fullest().label, "VRAM");
+        assert_eq!(gtt_full.fullest().label, "GTT");
     }
 
     #[test]
@@ -1007,9 +1079,10 @@ mod tests {
     }
 
     #[test]
-    fn memory_info_handles_zero_and_overcommitted_pools() {
-        assert_eq!(memory_info(false, (10, 0), (0, 0)).percent, 0.0);
-        assert_eq!(memory_info(false, (200, 100), (0, 0)).percent, 100.0);
+    fn memory_percentages_handle_zero_and_overcommitted_pools() {
+        let percent = |vram| GpuMemory::new(false, vram, (0, 0)).primary.percent;
+        assert_eq!(percent((10, 0)), 0.0);
+        assert_eq!(percent((200, 100)), 100.0);
     }
 
     #[test]
