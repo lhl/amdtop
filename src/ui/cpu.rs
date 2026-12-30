@@ -1,13 +1,13 @@
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::style::Style;
+use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-use crate::app::{App, Section};
+use crate::app::{App, CpuSensors, Section};
 use crate::cpu::SystemMem;
 use crate::gauge::{self, Kind};
-use crate::theme::{SectionBox, UtilKind};
+use crate::theme::{SectionBox, Theme, UtilKind};
 
 use crate::units::{fmt_bytes, fmt_rate};
 
@@ -64,50 +64,16 @@ pub(super) fn draw(f: &mut Frame, area: Rect, app: &App) {
         rl[0],
     );
 
-    let sensors = app.cpu_sensors();
-    let mut spans = vec![
-        Span::styled(
-            format!(
-                " {} ",
-                sensors.frequency_mhz.map_or_else(
-                    || "—".into(),
-                    |mhz| format!("{:.2} GHz", f64::from(mhz) / 1000.0)
-                )
-            ),
-            Style::default().fg(app.theme.clock()),
-        ),
-        Span::styled(
-            format!(
-                " {} ",
-                sensors
-                    .temperature_celsius
-                    .map_or_else(|| "—".into(), |temp| format!("{temp}°C"))
-            ),
-            Style::default().fg(app.theme.temp().sample(0.6)),
-        ),
-        Span::styled(
-            format!(
-                " {} ",
-                sensors
-                    .power_watts
-                    .map_or_else(|| "—".into(), |watts| format!("{watts}W"))
-            ),
-            Style::default().fg(app.theme.power()),
-        ),
-        Span::styled(
-            format!(
-                " load {:.2} {:.2} {:.2}",
-                app.mem.load1, app.mem.load5, app.mem.load15
-            ),
-            Style::default().fg(app.theme.graph_text()),
-        ),
-    ];
-    // The package fan lives on the controller, not on the APU's own sensors.
-    if let Some(fan) = system_fan_text(app.system_fan_rpm) {
-        spans.push(Span::styled(fan, Style::default().fg(app.theme.fan())));
-    }
-    let stats = Line::from(spans);
-    f.render_widget(Paragraph::new(stats), rl[1]);
+    f.render_widget(
+        Paragraph::new(Line::from(stats(
+            &app.cpu_sensors(),
+            &app.mem,
+            app.cpu.cores.len(),
+            app.system_fan_rpm,
+            &app.theme,
+        ))),
+        rl[1],
+    );
 
     // MEM + SWP bars with absolute numbers (fixed value field => aligned tracks)
     let mem_val = format!(
@@ -138,8 +104,7 @@ pub(super) fn draw(f: &mut Frame, area: Rect, app: &App) {
     );
 
     f.render_widget(
-        Paragraph::new(memory_activity_text(&app.mem))
-            .style(Style::default().fg(app.theme.graph_text())),
+        Paragraph::new(Line::from(memory_activity(&app.mem, &app.theme))),
         rl[4],
     );
 
@@ -211,27 +176,130 @@ fn draw_core_grid(f: &mut Frame, area: Rect, app: &App) {
     }
 }
 
-/// Stall time, RAM used by zram, and swap traffic. The rates come last because
-/// their width changes most.
-fn memory_activity_text(mem: &SystemMem) -> String {
+fn label(text: &str, theme: &Theme) -> Span<'static> {
+    Span::styled(text.to_string(), Style::default().fg(theme.label()))
+}
+
+/// A reading in `color`, or a dim dash.
+fn value(text: Option<String>, color: Color, theme: &Theme) -> Span<'static> {
+    match text {
+        Some(text) => Span::styled(text, Style::default().fg(color)),
+        None => label("—", theme),
+    }
+}
+
+fn stats(
+    sensors: &CpuSensors,
+    mem: &SystemMem,
+    cores: usize,
+    fan_rpm: Option<u32>,
+    theme: &Theme,
+) -> Vec<Span<'static>> {
+    let clock = sensors
+        .frequency_mhz
+        .map(|mhz| format!("{:.2} GHz", f64::from(mhz) / 1000.0));
+    let heat = sensors.temperature_celsius.unwrap_or(0) as f64 / 100.0;
+    let temperature = sensors.temperature_celsius.map(|temp| format!("{temp}°C"));
+    let power = sensors.power_watts.map(|watts| format!("{watts}W"));
+    let mut spans = vec![
+        label(" ", theme),
+        value(clock, theme.clock(), theme),
+        label("  ", theme),
+        value(temperature, theme.temp().sample(heat), theme),
+        label("  ", theme),
+        value(power, theme.power(), theme),
+    ];
+    for (gap, load) in [("  load ", mem.load1), (" ", mem.load5), (" ", mem.load15)] {
+        spans.push(label(gap, theme));
+        let color = load_color(load, cores, theme);
+        spans.push(value(Some(format!("{load:.2}")), color, theme));
+    }
+    // The package fan lives on the controller, not on the APU's own sensors.
+    if let Some(fan) = system_fan_text(fan_rpm) {
+        spans.push(label("  fan ", theme));
+        spans.push(value(Some(fan), theme.fan(), theme));
+    }
+    spans
+}
+
+/// Highlight more runnable tasks than logical CPUs.
+fn load_color(load: f64, cores: usize, theme: &Theme) -> Color {
+    let cores = cores as f64;
+    if cores == 0.0 || load < cores {
+        theme.main_fg()
+    } else if load < 2.0 * cores {
+        theme.warning()
+    } else {
+        theme.critical()
+    }
+}
+
+fn available_color(available: u64, total: u64, theme: &Theme) -> Color {
+    let percent = available as f64 * 100.0 / total.max(1) as f64;
+    if percent > 10.0 {
+        theme.clock()
+    } else if percent > 5.0 {
+        theme.warning()
+    } else {
+        theme.critical()
+    }
+}
+
+fn pressure_color(percent: f64, theme: &Theme) -> Color {
+    if percent < 0.05 {
+        theme.label()
+    } else if percent < 1.0 {
+        theme.main_fg()
+    } else if percent < 10.0 {
+        theme.warning()
+    } else {
+        theme.critical()
+    }
+}
+
+/// Available RAM, highlighted like the clock, then RAM used by zram, stall
+/// time, and swap traffic. The rates
+/// come last because their width changes most.
+fn memory_activity(mem: &SystemMem, theme: &Theme) -> Vec<Span<'static>> {
     let activity = &mem.activity;
-    let mut text = activity.pressure.map_or_else(
-        || " mem pressure —".into(),
-        |percent| format!(" mem pressure {percent:.1}%"),
-    );
-    if mem.swap_total_kb == 0 {
-        return text;
+    let available = mem
+        .known
+        .then(|| fmt_bytes(mem.mem_avail_kb.saturating_mul(1024)));
+    let mut spans = vec![
+        label(" avail ", theme),
+        value(
+            available,
+            available_color(mem.mem_avail_kb, mem.mem_total_kb, theme),
+            theme,
+        ),
+    ];
+    let swap = mem.swap_total_kb > 0;
+    if let Some(ram) = activity.zram_bytes.filter(|_| swap) {
+        spans.push(label("  zram ", theme));
+        spans.push(value(Some(fmt_bytes(ram)), theme.main_fg(), theme));
     }
-    if let Some(ram) = activity.zram_bytes {
-        text.push_str(&format!("  zram {}", fmt_bytes(ram)));
-    }
-    let rate = |bytes: Option<u64>| bytes.map_or_else(|| "—".into(), fmt_rate);
-    text.push_str(&format!(
-        "  swap in {} out {}",
-        rate(activity.swap_rate.map(|rate| rate.incoming)),
-        rate(activity.swap_rate.map(|rate| rate.outgoing))
+    spans.push(label("  pressure ", theme));
+    spans.push(value(
+        activity.pressure.map(|percent| format!("{percent:.1}%")),
+        pressure_color(activity.pressure.unwrap_or(0.0), theme),
+        theme,
     ));
-    text
+    if swap {
+        for (name, rate) in [
+            ("  swap in ", activity.swap_rate.map(|rate| rate.incoming)),
+            (" out ", activity.swap_rate.map(|rate| rate.outgoing)),
+        ] {
+            let moving = rate.is_some_and(|rate| rate > 0);
+            let color = if moving {
+                theme.main_fg()
+            } else {
+                theme.label()
+            };
+            spans.push(label(name, theme));
+            spans.push(value(rate.map(fmt_rate), color, theme));
+        }
+    }
+    spans
 }
 
 fn fmt_gb(gb: f64) -> String {
@@ -247,7 +315,7 @@ fn fmt_gb(gb: f64) -> String {
 /// that is actually driving the fan, so it stays fixed while the measured speed
 /// moves (926 here, against a measured range of 0-1422).
 fn system_fan_text(rpm: Option<u32>) -> Option<String> {
-    rpm.map(|rpm| format!("  fan {rpm}RPM"))
+    rpm.map(|rpm| format!("{rpm}RPM"))
 }
 
 fn short_model(s: &str) -> String {
@@ -260,14 +328,25 @@ fn short_model(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{fmt_gb, grid_dimensions, memory_activity_text, short_model, system_fan_text};
+    use ratatui::style::Color;
+    use ratatui::text::Span;
+
+    use super::{
+        available_color, fmt_gb, grid_dimensions, load_color, memory_activity, pressure_color,
+        short_model, stats, system_fan_text,
+    };
+    use crate::app::CpuSensors;
     use crate::cpu::SystemMem;
     use crate::memory::{MemoryActivity, SwapRate};
+    use crate::theme::Theme;
 
     const GIB: u64 = 1 << 30;
 
     fn busy_memory() -> SystemMem {
         SystemMem {
+            known: true,
+            mem_total_kb: 125 << 20,
+            mem_avail_kb: 15 << 20,
             swap_total_kb: 1,
             activity: MemoryActivity {
                 pressure: Some(1.25),
@@ -282,14 +361,38 @@ mod tests {
         }
     }
 
+    fn theme() -> Theme {
+        Theme::load("tokyo-night")
+    }
+
+    fn text(spans: &[Span]) -> String {
+        spans.iter().map(|span| span.content.as_ref()).collect()
+    }
+
+    fn color(spans: &[Span], content: &str) -> Color {
+        spans
+            .iter()
+            .find(|span| span.content == content)
+            .and_then(|span| span.style.fg)
+            .unwrap_or_else(|| panic!("no span {content:?} in {:?}", text(spans)))
+    }
+
     #[test]
     fn memory_activity_fits_a_narrow_terminal() {
-        let text = memory_activity_text(&busy_memory());
+        let mut memory = busy_memory();
         assert_eq!(
-            text,
-            " mem pressure 1.2%  zram 19.0G  swap in 3M/s out 340K/s"
+            text(&memory_activity(&memory, &theme())),
+            " avail 15.0G  zram 19.0G  pressure 1.2%  swap in 3M/s out 340K/s"
         );
-        assert!(text.len() <= 78);
+
+        memory.mem_avail_kb = 125 << 20;
+        memory.activity.zram_bytes = Some(120 * GIB);
+        memory.activity.pressure = Some(100.0);
+        memory.activity.swap_rate = Some(SwapRate {
+            incoming: 1023 << 10,
+            outgoing: 1023 << 10,
+        });
+        assert!(text(&memory_activity(&memory, &theme())).len() <= 78);
     }
 
     #[test]
@@ -299,17 +402,100 @@ mod tests {
             ..SystemMem::default()
         };
         assert_eq!(
-            memory_activity_text(&memory),
-            " mem pressure —  swap in — out —"
+            text(&memory_activity(&memory, &theme())),
+            " avail —  pressure —  swap in — out —"
         );
     }
 
     #[test]
     fn swap_rates_are_hidden_without_swap() {
         assert_eq!(
-            memory_activity_text(&SystemMem::default()),
-            " mem pressure —"
+            text(&memory_activity(&SystemMem::default(), &theme())),
+            " avail —  pressure —"
         );
+    }
+
+    #[test]
+    fn memory_values_stand_out_only_when_they_matter() {
+        let theme = theme();
+        let mut memory = busy_memory();
+        memory.activity.pressure = Some(0.0);
+        memory.activity.swap_rate = Some(SwapRate {
+            incoming: 0,
+            outgoing: 3 << 20,
+        });
+        let idle = memory_activity(&memory, &theme);
+        assert_eq!(color(&idle, " avail "), theme.label());
+        assert_eq!(color(&idle, "15.0G"), theme.clock());
+        assert_eq!(color(&idle, "0.0%"), theme.label());
+        assert_eq!(color(&idle, "0K/s"), theme.label());
+        assert_eq!(color(&idle, "3M/s"), theme.main_fg());
+
+        memory.mem_avail_kb = 5 << 20;
+        memory.activity.pressure = Some(25.0);
+        let stalled = memory_activity(&memory, &theme);
+        assert_eq!(color(&stalled, "5.0G"), theme.critical());
+        assert_eq!(color(&stalled, "25.0%"), theme.critical());
+    }
+
+    #[test]
+    fn stats_dim_labels_and_color_heat() {
+        let theme = theme();
+        let sensors = CpuSensors {
+            frequency_mhz: Some(5030),
+            temperature_celsius: Some(100),
+            power_watts: None,
+        };
+        let memory = SystemMem {
+            load1: 40.0,
+            load5: 7.11,
+            load15: 6.69,
+            ..SystemMem::default()
+        };
+        let spans = stats(&sensors, &memory, 32, Some(1002), &theme);
+        assert_eq!(
+            text(&spans),
+            " 5.03 GHz  100°C  —  load 40.00 7.11 6.69  fan 1002RPM"
+        );
+        assert_eq!(color(&spans, "  load "), theme.label());
+        assert_eq!(color(&spans, "  fan "), theme.label());
+        assert_eq!(color(&spans, "—"), theme.label());
+        assert_eq!(color(&spans, "100°C"), theme.temp().sample(1.0));
+        assert_eq!(color(&spans, "40.00"), theme.warning());
+        assert_eq!(color(&spans, "7.11"), theme.main_fg());
+    }
+
+    #[test]
+    fn warning_levels() {
+        let theme = theme();
+        for (pressure, expected) in [
+            (0.0, theme.label()),
+            (0.5, theme.main_fg()),
+            (1.0, theme.warning()),
+            (9.9, theme.warning()),
+            (10.0, theme.critical()),
+        ] {
+            assert_eq!(pressure_color(pressure, &theme), expected, "{pressure}");
+        }
+        for (available, expected) in [
+            (11, theme.clock()),
+            (10, theme.warning()),
+            (5, theme.critical()),
+        ] {
+            assert_eq!(
+                available_color(available, 100, &theme),
+                expected,
+                "{available}"
+            );
+        }
+        for (load, expected) in [
+            (31.9, theme.main_fg()),
+            (32.0, theme.warning()),
+            (64.0, theme.critical()),
+        ] {
+            assert_eq!(load_color(load, 32, &theme), expected, "{load}");
+        }
+        assert_eq!(load_color(1.0, 0, &theme), theme.main_fg());
     }
 
     #[test]
@@ -335,15 +521,12 @@ mod tests {
 
     #[test]
     fn fan_report_shows_the_measured_speed() {
-        assert_eq!(
-            system_fan_text(Some(1225)).as_deref(),
-            Some("  fan 1225RPM")
-        );
+        assert_eq!(system_fan_text(Some(1225)).as_deref(), Some("1225RPM"));
     }
 
     #[test]
     fn a_parked_fan_reports_zero_instead_of_disappearing() {
-        assert_eq!(system_fan_text(Some(0)).as_deref(), Some("  fan 0RPM"));
+        assert_eq!(system_fan_text(Some(0)).as_deref(), Some("0RPM"));
     }
 
     #[test]

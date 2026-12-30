@@ -49,7 +49,7 @@ whether tasks are stalling for memory.
 - [x] Label swap as zram, disk or both. For zram, show the RAM it occupies
   (`mem_used_total` in `/sys/block/zram*/mm_stat`). Swap rates include zram
   traffic, so do not label them as disk I/O.
-- [x] Keep the compact view readable. Put available, shared, cached and dirty memory and
+- [x] Keep the compact view readable. Put shared, cached and dirty memory and
   `/tmp` and `/dev/shm` usage in `--print` and `--json`; only show tmpfs usage for
   paths actually backed by tmpfs.
 

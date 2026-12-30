@@ -10,12 +10,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Print a snapshot with `--print`, or one or more as JSON with `--json`.
-- Show memory pressure, swap-in/out rates, and zram usage.
+- Show available RAM, zram usage, memory pressure, and swap-in/out rates.
 - Show all processes with `a`.
 - Show per-process swap and 60-second memory changes with `m`.
 
 ### Changed
 
+- Dim labels in the CPU section and color temperature, load, and memory by
+  severity.
 - Exit with status 2 for invalid options.
 
 ## [0.3.1] - 2026-12-30

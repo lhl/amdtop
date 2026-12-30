@@ -535,6 +535,25 @@ impl Theme {
     pub fn main_fg(&self) -> Color {
         self.main_fg
     }
+    /// Dimmed text for labels beside a value. Not `inactive_fg`, which some
+    /// themes make nearly invisible.
+    pub fn label(&self) -> Color {
+        let background = self.main_bg.unwrap_or_else(|| {
+            let (r, g, b) = to_rgb(self.main_fg);
+            if u32::from(r) + u32::from(g) + u32::from(b) > 3 * 128 {
+                Color::Black
+            } else {
+                Color::Rgb(255, 255, 255)
+            }
+        });
+        lerp(self.main_fg, background, 0.3)
+    }
+    pub fn warning(&self) -> Color {
+        self.temp.sample(0.5)
+    }
+    pub fn critical(&self) -> Color {
+        self.temp.sample(1.0)
+    }
     pub fn title(&self) -> Color {
         self.title
     }
@@ -830,5 +849,40 @@ stops = [
 
         let relative = theme_dirs_from(Some(Path::new("relative")), Some(Path::new("/home/test")));
         assert_eq!(relative[0], Path::new("/home/test/.config/amdtop/themes"));
+    }
+
+    fn contrast(a: Color, b: Color) -> f64 {
+        let luminance = |color| {
+            let (r, g, b) = to_rgb(color);
+            let linear = |channel: u8| {
+                let value = f64::from(channel) / 255.0;
+                if value <= 0.03928 {
+                    value / 12.92
+                } else {
+                    ((value + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+        };
+        let (a, b) = (luminance(a) + 0.05, luminance(b) + 0.05);
+        a.max(b) / a.min(b)
+    }
+
+    #[test]
+    fn labels_are_dim_but_readable_in_every_theme() {
+        let mut unreadable = Vec::new();
+        for name in builtin::names() {
+            let theme = Theme::load_from(name, &[]);
+            let Some(background) = theme.main_bg() else {
+                continue;
+            };
+            let label = contrast(theme.label(), background);
+            let text = contrast(theme.main_fg(), background);
+            // Some themes have little contrast to begin with.
+            if label < f64::min(3.0, 0.55 * text) || label >= text {
+                unreadable.push(format!("{name} {label:.1} of {text:.1}"));
+            }
+        }
+        assert!(unreadable.is_empty(), "{unreadable:?}");
     }
 }
