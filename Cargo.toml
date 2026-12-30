@@ -5,7 +5,6 @@ edition = "2024"
 rust-version = "1.88"
 license = "Apache-2.0"
 description = "A btop/nvitop-style system monitor for AMD GPUs, CPUs, and XDNA NPUs"
-homepage = "https://github.com/lhl/amdtop"
 repository = "https://github.com/lhl/amdtop"
 readme = "README.md"
 keywords = ["amd", "gpu", "monitoring", "tui", "linux"]
