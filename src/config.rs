@@ -27,6 +27,16 @@ pub struct CollapseState {
     /// Persisted process-table sort direction (true = descending).
     #[serde(default)]
     pub process_sort_desc: bool,
+    /// List every user-space process, not just GPU clients.
+    #[serde(default)]
+    pub all_processes: bool,
+    /// Show memory columns instead of engine columns, with their own sort.
+    #[serde(default)]
+    pub memory_columns: bool,
+    #[serde(default)]
+    pub memory_sort_key: usize,
+    #[serde(default)]
+    pub memory_sort_desc: bool,
     /// Use the terminal background instead of the theme's.
     #[serde(default)]
     pub transparent: bool,
@@ -108,6 +118,8 @@ mod tests {
         assert_eq!(state.process_sort_key, 0);
         assert!(!state.process_sort_desc);
         assert!(!state.transparent);
+        assert!(!state.all_processes);
+        assert!(!state.memory_columns);
     }
 
     #[test]
@@ -121,6 +133,10 @@ mod tests {
             block_style: 2,
             process_sort_key: 4,
             process_sort_desc: true,
+            all_processes: true,
+            memory_columns: true,
+            memory_sort_key: 11,
+            memory_sort_desc: true,
             transparent: true,
         };
 

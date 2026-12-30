@@ -16,6 +16,8 @@ const KEYS: &[(&str, &str)] = &[
     ("Home / End", "first / last process"),
     ("s / S", "change sort column"),
     ("d", "reverse sort"),
+    ("a", "GPU / all processes"),
+    ("m", "engine / memory view"),
     ("t / T", "change theme"),
     ("b / B", "change block style"),
     ("g", "toggle background"),

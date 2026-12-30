@@ -6,7 +6,7 @@ use std::os::fd::AsRawFd;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use libamdgpu_top::AMDGPU::ASIC_NAME;
 use libamdgpu_top::app::{AppAmdgpuTop, AppOption};
@@ -15,6 +15,7 @@ use libamdgpu_top::{DevicePath, GetNpuMetrics, stat};
 use crate::config::{self, CollapseState};
 use crate::cpu::{CpuSampler, SystemMem, cpu_model};
 use crate::history::History;
+use crate::processes::{Client, Column, Engines, GpuClient, Process, ProcessSampler};
 use crate::scroll::Scroll;
 use crate::system_fan::SystemFan;
 use crate::theme::{DEFAULT_THEME, Theme};
@@ -22,13 +23,6 @@ use crate::theme::{DEFAULT_THEME, Theme};
 const HISTORY_CAPACITY: usize = 80;
 const PROCESS_INDEX_REFRESH_SECS: u64 = 5;
 const AMDGPU_DRIVER_PATH: &str = "/sys/bus/pci/drivers/amdgpu";
-
-/// Process-table columns. Index 0 ("GPU") marks the native device order and is
-/// the default sort; indices 1..=9 are sortable and double as process sort
-/// keys. The UI renders this as the table header.
-pub const PROCESS_COLUMNS: [&str; 10] = [
-    "GPU", "PID", "NAME", "MEM", "VRAM", "GTT", "GFX%", "COMP%", "DMA%", "CPU%",
-];
 
 #[derive(PartialEq, Eq, Copy, Clone)]
 pub enum Section {
@@ -47,6 +41,8 @@ pub struct GpuDevice {
     pub app: Option<AppAmdgpuTop>,
     pub hist_gpu: History,
     pub hist_mem: History,
+    /// Processes with two readings, so their engine usage is known.
+    measured_pids: HashSet<i32>,
 }
 
 impl GpuDevice {
@@ -56,6 +52,7 @@ impl GpuDevice {
             app,
             hist_gpu: History::new(HISTORY_CAPACITY),
             hist_mem: History::new(HISTORY_CAPACITY),
+            measured_pids: HashSet::new(),
         }
     }
 
@@ -74,7 +71,8 @@ pub struct App {
     pub gpus: Vec<GpuDevice>,
     pub cpu: CpuSampler,
     pub mem: SystemMem,
-    process_rss_kb: HashMap<i32, u64>,
+    pub processes: Vec<Process>,
+    process_sampler: ProcessSampler,
     pub collapse: CollapseState,
     state_path: Option<PathBuf>,
     pub section: Section,
@@ -91,8 +89,6 @@ pub struct App {
     pub theme_name: String,
     pub themes: Vec<String>,
     pub block_style: usize,
-    pub process_sort_key: usize,
-    pub process_sort_desc: bool,
     pub cpu_model: String,
     pub process_scroll: Scroll,
     pub show_help: bool,
@@ -210,14 +206,13 @@ impl App {
         };
         let theme = Theme::load(&theme_name);
         let block_style = collapse.block_style % crate::gauge::BLOCK_STYLES.len();
-        let process_sort_key = collapse.process_sort_key % PROCESS_COLUMNS.len();
-        let process_sort_desc = collapse.process_sort_desc;
 
         Self {
             gpus,
             cpu: CpuSampler::default(),
             mem: SystemMem::default(),
-            process_rss_kb: HashMap::new(),
+            processes: Vec::new(),
+            process_sampler: ProcessSampler::default(),
             collapse,
             state_path,
             section: Section::Gpu,
@@ -233,8 +228,6 @@ impl App {
             theme_name,
             themes: Theme::list_available(),
             block_style,
-            process_sort_key,
-            process_sort_desc,
             cpu_model: cpu_model(),
             process_scroll: Scroll::default(),
             show_help: false,
@@ -328,30 +321,68 @@ impl App {
         crate::gauge::block_style(self.block_style).name
     }
 
-    pub fn cycle_sort_key(&mut self, forward: bool) {
-        let len = PROCESS_COLUMNS.len();
-        self.process_sort_key = if forward {
-            (self.process_sort_key + 1) % len
+    /// The visible view's sort column and whether it is descending.
+    pub fn process_sort(&self) -> (Column, bool) {
+        let (key, desc) = if self.collapse.memory_columns {
+            (
+                self.collapse.memory_sort_key,
+                self.collapse.memory_sort_desc,
+            )
         } else {
-            (self.process_sort_key + len - 1) % len
+            (
+                self.collapse.process_sort_key,
+                self.collapse.process_sort_desc,
+            )
         };
-        self.process_sort_desc = sorts_descending(self.process_sort_key);
-        self.process_scroll.home();
-        self.save_sort();
+        let column = self.process_columns().iter().find(|&&c| c as usize == key);
+        column.map_or((Column::Gpu, false), |&column| (column, desc))
+    }
+
+    pub fn process_columns(&self) -> &'static [Column] {
+        Column::view(self.collapse.memory_columns)
+    }
+
+    pub fn cycle_sort_key(&mut self, forward: bool) {
+        let columns = self.process_columns();
+        let (current, _) = self.process_sort();
+        let index = columns.iter().position(|&c| c == current).unwrap_or(0);
+        let step = if forward { 1 } else { columns.len() - 1 };
+        let column = columns[(index + step) % columns.len()];
+        self.save_sort(column, column.sorts_descending());
     }
 
     pub fn toggle_sort_dir(&mut self) {
-        self.process_sort_desc = !self.process_sort_desc;
-        self.process_scroll.home();
-        self.save_sort();
+        let (column, desc) = self.process_sort();
+        self.save_sort(column, !desc);
     }
 
-    fn save_sort(&mut self) {
-        let (key, desc) = (self.process_sort_key, self.process_sort_desc);
-        self.change_state(|state| {
-            state.process_sort_key = key;
-            state.process_sort_desc = desc;
-        });
+    fn save_sort(&mut self, column: Column, desc: bool) {
+        self.process_scroll.home();
+        let key = column as usize;
+        if self.collapse.memory_columns {
+            self.change_state(|state| {
+                state.memory_sort_key = key;
+                state.memory_sort_desc = desc;
+            });
+        } else {
+            self.change_state(|state| {
+                state.process_sort_key = key;
+                state.process_sort_desc = desc;
+            });
+        }
+    }
+
+    pub fn toggle_memory_columns(&mut self) {
+        let memory_columns = !self.collapse.memory_columns;
+        self.process_scroll.home();
+        self.change_state(|state| state.memory_columns = memory_columns);
+    }
+
+    pub fn toggle_all_processes(&mut self) {
+        let all_processes = !self.collapse.all_processes;
+        self.process_scroll.home();
+        self.change_state(|state| state.all_processes = all_processes);
+        self.sample_processes();
     }
 
     pub fn active_apps(&self) -> impl Iterator<Item = &AppAmdgpuTop> {
@@ -368,7 +399,14 @@ impl App {
         for gpu in &mut self.gpus {
             device_activated |= gpu.try_activate();
             if let Some(app) = gpu.app.as_mut() {
+                let previous: HashSet<i32> =
+                    app.stat.fdinfo.pre_proc_usage_map.keys().copied().collect();
+                // The backend sets this only when it read fdinfo.
+                app.stat.fdinfo.interval = Duration::ZERO;
                 app.update(interval);
+                if app.stat.fdinfo.interval > Duration::ZERO {
+                    gpu.measured_pids = previous;
+                }
                 app.stat.activity = corrected_activity(
                     app.device_info.asic_name,
                     app.stat.activity.clone(),
@@ -380,7 +418,7 @@ impl App {
         send_process_targets_after_activation(&self.process_index_sender, device_activated, || {
             process_device_paths(&self.gpus)
         });
-        self.sample_process_memory();
+        self.sample_processes();
         self.cpu.tick();
         self.mem.tick();
 
@@ -437,21 +475,34 @@ impl App {
         }
     }
 
-    fn sample_process_memory(&mut self) {
-        let pids: HashSet<i32> = self
-            .active_apps()
-            .flat_map(|app| &app.stat.fdinfo.proc_usage)
-            .map(|process| process.pid)
-            .collect();
-
-        self.process_rss_kb = pids
-            .into_iter()
-            .filter_map(|pid| read_process_rss_kb(pid).map(|rss_kb| (pid, rss_kb)))
-            .collect();
-    }
-
-    pub fn process_rss_kb(&self, pid: i32) -> Option<u64> {
-        self.process_rss_kb.get(&pid).copied()
+    fn sample_processes(&mut self) {
+        let clients = self.gpus.iter().enumerate().filter_map(|(index, gpu)| {
+            let usage = &gpu.app.as_ref()?.stat.fdinfo.proc_usage;
+            let pci = gpu.device_path.pci.to_string();
+            Some(usage.iter().map(move |process| Client {
+                pid: process.pid,
+                name: process.name.clone(),
+                usage: GpuClient {
+                    gpu: index,
+                    pci: pci.clone(),
+                    vram_kib: process.usage.vram_usage,
+                    gtt_kib: process.usage.gtt_usage,
+                    gtt_change_kib: None,
+                    engines: gpu.measured_pids.contains(&process.pid).then_some(Engines {
+                        gfx: process.usage.gfx,
+                        compute: process.usage.compute,
+                        dma: process.usage.dma,
+                    }),
+                },
+            }))
+        });
+        self.processes = self.process_sampler.sample(
+            Path::new("/proc"),
+            Instant::now(),
+            rustix::param::clock_ticks_per_second(),
+            self.collapse.all_processes,
+            clients.flatten().collect(),
+        );
     }
 
     /// Apply a change here and to the saved settings, leaving other saved
@@ -511,11 +562,6 @@ impl App {
             Section::Processes => self.collapse.processes,
         }
     }
-}
-
-/// Usage columns start with the highest value first; PID and NAME ascend.
-fn sorts_descending(key: usize) -> bool {
-    key > 2
 }
 
 fn discover_devices() -> DiscoveredDevices {
@@ -780,22 +826,6 @@ fn read_trim(path: impl AsRef<Path>) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-fn read_process_rss_kb(pid: i32) -> Option<u64> {
-    let status = fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
-    parse_process_rss_kb(&status)
-}
-
-fn parse_process_rss_kb(status: &str) -> Option<u64> {
-    status.lines().find_map(|line| {
-        let mut fields = line.split_whitespace();
-        if fields.next() != Some("VmRSS:") {
-            return None;
-        }
-        let rss_kb = fields.next()?.parse().ok()?;
-        (fields.next() == Some("kB")).then_some(rss_kb)
-    })
-}
-
 /// The XDNA fdinfo engine key that libamdgpu_top 0.11.5 parses.
 const XDNA_PARSED_ENGINE_KEY: &str = "drm-engine-npu-amdxdna:";
 
@@ -938,10 +968,9 @@ mod tests {
     use libamdgpu_top::stat::GpuActivity;
 
     use super::{
-        App, CollapseState, FdinfoProbe, GpuMemory, NpuFirmware, NpuInfo, NpuTelemetry,
-        PROCESS_COLUMNS, activate_if_awake, can_open, corrected_activity, list_devices, npu_busy,
-        pair_by_key, parse_fdinfo_probe, parse_process_rss_kb, same_npu_device,
-        send_process_targets_after_activation, sorts_descending,
+        App, CollapseState, Column, FdinfoProbe, GpuMemory, NpuFirmware, NpuInfo, NpuTelemetry,
+        activate_if_awake, can_open, corrected_activity, list_devices, npu_busy, pair_by_key,
+        parse_fdinfo_probe, same_npu_device, send_process_targets_after_activation,
     };
 
     #[test]
@@ -1002,11 +1031,37 @@ mod tests {
     }
 
     #[test]
-    fn usage_columns_sort_highest_first() {
-        for (key, column) in PROCESS_COLUMNS.iter().enumerate() {
-            let ascending = ["GPU", "PID", "NAME"].contains(column);
-            assert_eq!(sorts_descending(key), !ascending, "{column}");
-        }
+    fn each_view_keeps_its_own_sort() {
+        let mut app = App::without_devices(None);
+        assert!(app.process_sort() == (Column::Gpu, false));
+        app.cycle_sort_key(false);
+        assert!(app.process_sort() == (Column::Cpu, true));
+
+        app.toggle_memory_columns();
+        assert!(app.process_sort() == (Column::Gpu, false));
+        app.cycle_sort_key(false);
+        app.toggle_sort_dir();
+        assert!(app.process_sort() == (Column::GttChange, false));
+        app.cycle_sort_key(true);
+        assert!(app.process_sort() == (Column::Gpu, false));
+
+        app.toggle_memory_columns();
+        assert!(app.process_sort() == (Column::Cpu, true));
+        // A column the view does not have falls back to native order.
+        app.collapse.process_sort_key = Column::Swap as usize;
+        assert!(app.process_sort() == (Column::Gpu, false));
+    }
+
+    #[test]
+    fn all_processes_are_listed_on_request() {
+        let mut app = App::without_devices(None);
+        app.sample(std::time::Duration::from_secs(1));
+        assert!(app.processes.is_empty());
+        app.toggle_all_processes();
+        let own_pid = std::process::id() as i32;
+        assert!(app.processes.iter().any(|process| process.pid == own_pid));
+        app.toggle_all_processes();
+        assert!(app.processes.is_empty());
     }
 
     #[test]
@@ -1285,15 +1340,5 @@ mod tests {
         let percent = |vram| GpuMemory::new(false, vram, (0, 0)).primary.percent;
         assert_eq!(percent((10, 0)), 0.0);
         assert_eq!(percent((200, 100)), 100.0);
-    }
-
-    #[test]
-    fn process_rss_parser_reads_resident_system_memory() {
-        let status = "Name:\ttest\nVmSize:\t4096 kB\nVmRSS:\t1536 kB\nThreads:\t2\n";
-
-        assert_eq!(parse_process_rss_kb(status), Some(1536));
-        assert_eq!(parse_process_rss_kb("VmRSS:\tinvalid kB\n"), None);
-        assert_eq!(parse_process_rss_kb("VmRSS:\t1536 MB\n"), None);
-        assert_eq!(parse_process_rss_kb("Name:\ttest\n"), None);
     }
 }

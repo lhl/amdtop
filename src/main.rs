@@ -15,6 +15,7 @@ mod cpu;
 mod gauge;
 mod history;
 mod memory;
+mod processes;
 mod scroll;
 mod system_fan;
 mod theme;
@@ -200,6 +201,8 @@ fn handle_key(app: &mut App, key: &KeyEvent) {
         KeyCode::Char('s') => app.cycle_sort_key(true),
         KeyCode::Char('S') => app.cycle_sort_key(false),
         KeyCode::Char('d') => app.toggle_sort_dir(),
+        KeyCode::Char('a') => app.toggle_all_processes(),
+        KeyCode::Char('m') => app.toggle_memory_columns(),
         KeyCode::Char('g') => app.toggle_background(),
         _ if is_help_key(key) => app.show_help = true,
         KeyCode::Up | KeyCode::Char('k') => app.process_scroll.up(1),
