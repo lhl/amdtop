@@ -10,39 +10,52 @@ use crate::theme::Theme;
 const KEYS: &[(&str, &str)] = &[
     ("q / Esc / Ctrl+C", "quit"),
     ("Tab / Shift+Tab", "move between sections"),
-    ("Space / Enter", "collapse / expand section"),
+    ("Space / Enter", "collapse / expand"),
     ("Up / Down, k / j", "scroll processes"),
-    ("PgUp / PgDn", "scroll processes by page"),
+    ("PgUp / PgDn", "scroll by page"),
     ("Home / End", "first / last process"),
-    ("s / S", "next / previous sort column"),
+    ("s / S", "change sort column"),
     ("d", "reverse sort"),
-    ("t / T", "next / previous theme"),
-    ("b / B", "next / previous block style"),
-    ("g", "toggle theme / terminal background"),
+    ("t / T", "change theme"),
+    ("b / B", "change block style"),
+    ("g", "toggle background"),
     ("r", "rediscover devices"),
     ("?", "toggle this help"),
 ];
-const KEY_WIDTH: usize = 18;
-const WIDTH: u16 = 58;
+const KEY_WIDTH: usize = 17;
+const COLUMN_WIDTH: usize = 39;
 
 pub(super) fn draw(f: &mut Frame, theme: &Theme) {
-    let area = centered(f.area(), WIDTH, KEYS.len() as u16 + 2);
+    let mut columns = 1;
+    if usize::from(f.area().height) < KEYS.len() + 2 {
+        columns = 2;
+    }
+    let rows = KEYS.len().div_ceil(columns);
+    let area = centered(
+        f.area(),
+        (COLUMN_WIDTH * columns + 2) as u16,
+        rows as u16 + 2,
+    );
     let mut style = Style::default().fg(theme.main_fg());
     if let Some(bg) = theme.main_bg() {
         style = style.bg(bg);
     }
-    let lines = KEYS
-        .iter()
-        .map(|(key, action)| {
-            Line::from(vec![
-                Span::styled(
-                    format!(" {key:<KEY_WIDTH$}"),
-                    Style::default()
-                        .fg(theme.hi_fg())
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::raw(*action),
-            ])
+    let key_style = Style::default()
+        .fg(theme.hi_fg())
+        .add_modifier(Modifier::BOLD);
+    let action_width = COLUMN_WIDTH - KEY_WIDTH - 1;
+    let lines = (0..rows)
+        .map(|row| {
+            KEYS.iter()
+                .skip(row)
+                .step_by(rows)
+                .flat_map(|(key, action)| {
+                    [
+                        Span::styled(format!(" {key:<KEY_WIDTH$}"), key_style),
+                        Span::raw(format!("{action:<action_width$}")),
+                    ]
+                })
+                .collect::<Line>()
         })
         .collect::<Vec<_>>();
     f.render_widget(Clear, area);
@@ -81,7 +94,13 @@ mod tests {
 
     #[test]
     fn help_lists_every_key_in_full() {
-        let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("test terminal");
+        for (width, height) in [(80, 24), (80, 12), (44, 24)] {
+            check_help(width, height);
+        }
+    }
+
+    fn check_help(width: u16, height: u16) {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test terminal");
         let theme = Theme::load(DEFAULT_THEME);
         terminal.draw(|f| draw(f, &theme)).expect("draw help");
         let text: String = terminal
