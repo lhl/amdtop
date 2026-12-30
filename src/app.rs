@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::os::fd::AsRawFd;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::Duration;
@@ -20,6 +21,7 @@ use crate::theme::{DEFAULT_THEME, Theme};
 
 const HISTORY_CAPACITY: usize = 80;
 const PROCESS_INDEX_REFRESH_SECS: u64 = 5;
+const AMDGPU_DRIVER_PATH: &str = "/sys/bus/pci/drivers/amdgpu";
 
 /// Process-table columns. Index 0 ("GPU") marks the native device order and is
 /// the default sort; indices 1..=9 are sortable and double as process sort
@@ -64,10 +66,7 @@ impl GpuDevice {
     fn try_activate(&mut self) -> bool {
         let is_awake = self.device_path.check_if_device_is_active();
         let device_path = self.device_path.clone();
-        activate_if_awake(&mut self.app, is_awake, || {
-            let amdgpu_dev = device_path.init().ok()?;
-            AppAmdgpuTop::new(amdgpu_dev, device_path, &AppOption::default())
-        })
+        activate_if_awake(&mut self.app, is_awake, || init_gpu(&device_path))
     }
 }
 
@@ -457,7 +456,12 @@ fn sorts_descending(key: usize) -> bool {
 }
 
 fn discover_devices() -> DiscoveredDevices {
-    let mut device_paths = DevicePath::get_device_path_list();
+    // The backend panics when the amdgpu driver is not loaded.
+    let mut device_paths = if Path::new(AMDGPU_DRIVER_PATH).is_dir() {
+        DevicePath::get_device_path_list()
+    } else {
+        Vec::new()
+    };
     // libamdgpu_top discovers devices through read_dir(), whose order is
     // unspecified. PCI order is deterministic and matches the physical
     // ordering used by ROCm's system-management tools.
@@ -475,10 +479,7 @@ fn discover_devices() -> DiscoveredDevices {
     let active_apps: Vec<AppAmdgpuTop> = device_paths
         .iter()
         .filter(|device_path| device_path.check_if_device_is_active())
-        .filter_map(|device_path| {
-            let amdgpu_device = device_path.init().ok()?;
-            AppAmdgpuTop::new(amdgpu_device, device_path.clone(), &AppOption::default())
-        })
+        .filter_map(init_gpu)
         .collect();
     let npu_info = detect_npu(&active_apps);
     let gpus = pair_by_key(
@@ -498,6 +499,28 @@ fn discover_devices() -> DiscoveredDevices {
         process_device_paths,
         npu_info,
     }
+}
+
+/// The backend panics without libdrm or an accessible render node, so check
+/// both first. `catch_unwind` covers a device that disappears after the check.
+fn init_gpu(device_path: &DevicePath) -> Option<AppAmdgpuTop> {
+    if device_path.libdrm_amdgpu.is_none() || !can_open(&device_path.render) {
+        return None;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let device = device_path.init().ok()?;
+        AppAmdgpuTop::new(device, device_path.clone(), &AppOption::default())
+    }))
+    .ok()
+    .flatten()
+}
+
+fn can_open(path: &Path) -> bool {
+    fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .is_ok()
 }
 
 fn process_device_paths(gpus: &[GpuDevice]) -> Vec<DevicePath> {
@@ -837,6 +860,7 @@ impl GpuMemory {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
     use std::sync::mpsc::{self, TryRecvError};
 
     use libamdgpu_top::AMDGPU::ASIC_NAME;
@@ -844,9 +868,16 @@ mod tests {
 
     use super::{
         FdinfoProbe, GpuMemory, NpuInfo, NpuTelemetry, PROCESS_COLUMNS, activate_if_awake,
-        corrected_activity, npu_busy, pair_by_key, parse_fdinfo_probe, parse_process_rss_kb,
-        same_npu_device, send_process_targets_after_activation, sorts_descending,
+        can_open, corrected_activity, npu_busy, pair_by_key, parse_fdinfo_probe,
+        parse_process_rss_kb, same_npu_device, send_process_targets_after_activation,
+        sorts_descending,
     };
+
+    #[test]
+    fn missing_render_nodes_are_not_openable() {
+        assert!(can_open(Path::new("/dev/null")));
+        assert!(!can_open(Path::new("/nonexistent/renderD128")));
+    }
 
     #[test]
     fn usage_columns_sort_highest_first() {

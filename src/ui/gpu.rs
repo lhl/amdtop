@@ -19,6 +19,17 @@ pub(super) fn draw(f: &mut Frame, area: Rect, app: &App) {
     let inner = block.inner(area);
     f.render_widget(block, area);
 
+    if app.gpus.is_empty() {
+        f.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                " no AMD GPUs detected ",
+                Style::default().fg(app.theme.graph_text()),
+            ))),
+            inner,
+        );
+        return;
+    }
+
     if app.is_collapsed(Section::Gpu) {
         let mut spans: Vec<Span> = Vec::new();
         for (i, gpu) in app.gpus.iter().enumerate() {
