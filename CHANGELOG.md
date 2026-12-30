@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Keep device information visible on small terminals.
 - Keep running when settings cannot be saved or a GPU cannot be opened.
+- Show GPU utilization as `N/A` instead of 0% when unavailable.
+- Label CPU cores by ID when some are offline.
 - Include VRAM in APU memory usage, with separate VRAM and GTT gauges on APUs
   with more than 1 GiB of VRAM.
 - Fix GPU utilization stuck at 0% on the Steam Deck.

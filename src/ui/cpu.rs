@@ -155,7 +155,7 @@ pub(super) fn grid_dimensions(n: usize) -> (usize, usize) {
 }
 
 fn draw_core_grid(f: &mut Frame, area: Rect, app: &App) {
-    let n = app.cpu.per_core_percent.len();
+    let n = app.cpu.cores.len();
     if n == 0 || area.height == 0 {
         return;
     }
@@ -180,8 +180,9 @@ fn draw_core_grid(f: &mut Frame, area: Rect, app: &App) {
             if idx >= n {
                 continue;
             }
-            let pct = app.cpu.per_core_percent[idx];
-            let label = format!("C{idx}");
+            let core = app.cpu.cores[idx];
+            let pct = core.percent;
+            let label = format!("C{}", core.id);
             let pct_s = format!("{pct:>3.0}%");
             let cell_w = col_areas[c].width as usize;
             // reserved: label field(4) + space + pct(4)
@@ -190,11 +191,12 @@ fn draw_core_grid(f: &mut Frame, area: Rect, app: &App) {
                 format!("{label:<3} "),
                 Style::default().fg(app.theme.graph_text()),
             )];
-            if let Some(g) = app.hist_cores[idx]
-                .braille_graph(graph_w, 1, app.theme.cpu())
-                .into_iter()
-                .next()
-            {
+            if let Some(g) = app.hist_cores.get(&core.id).and_then(|history| {
+                history
+                    .braille_graph(graph_w, 1, app.theme.cpu())
+                    .into_iter()
+                    .next()
+            }) {
                 spans.extend(g.spans);
             }
             spans.push(Span::styled(

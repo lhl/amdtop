@@ -48,17 +48,19 @@ pub(super) fn draw(f: &mut Frame, area: Rect, app: &App) {
                 continue;
             };
 
-            let gfx = a.stat.activity.gfx.unwrap_or(0);
+            let gfx = a.stat.activity.gfx;
             let memory = GpuMemory::from_app(a).fullest();
             spans.push(Span::styled(
                 format!(
-                    " GPU{}  GPU {:>3}%  {} {:>3}%  ",
+                    " GPU{}  GPU {}  {} {:>3}%  ",
                     i,
-                    gfx,
+                    activity_text(gfx),
                     memory.label,
                     memory.percent.round() as i64
                 ),
-                Style::default().fg(app.theme.util_color(f64::from(gfx), UtilKind::Gpu)),
+                Style::default().fg(gfx.map_or(app.theme.inactive_fg(), |gfx| {
+                    app.theme.util_color(f64::from(gfx), UtilKind::Gpu)
+                })),
             ));
         }
         f.render_widget(Paragraph::new(Line::from(spans)), inner);
@@ -173,7 +175,7 @@ pub(super) fn draw(f: &mut Frame, area: Rect, app: &App) {
         }
 
         UsagePanel {
-            gfx: f64::from(a.stat.activity.gfx.unwrap_or(0)),
+            gfx: a.stat.activity.gfx.map(f64::from),
             memory: GpuMemory::from_app(a),
             hist_gpu: &gpu.hist_gpu,
             hist_mem: &gpu.hist_mem,
@@ -184,7 +186,7 @@ pub(super) fn draw(f: &mut Frame, area: Rect, app: &App) {
 
 /// Right side of a GPU band: gauges above side-by-side history graphs.
 struct UsagePanel<'a> {
-    gfx: f64,
+    gfx: Option<f64>,
     memory: GpuMemory,
     hist_gpu: &'a History,
     hist_mem: &'a History,
@@ -206,7 +208,7 @@ impl UsagePanel<'_> {
         let gpu_label = format!("{:<label_width$}", "GPU");
         f.render_widget(
             Paragraph::new(gauge::bar(
-                gauge::Bar::new(&gpu_label, Some(self.gfx), width, Kind::Gpu)
+                gauge::Bar::new(&gpu_label, self.gfx, width, Kind::Gpu)
                     .with_value("", GPU_VALUE_WIDTH),
                 theme,
                 style,
@@ -266,6 +268,10 @@ impl UsagePanel<'_> {
             mem_label,
         );
     }
+}
+
+fn activity_text(percent: Option<u16>) -> String {
+    percent.map_or_else(|| " N/A".to_string(), |percent| format!("{percent:>3}%"))
 }
 
 fn memory_graph_label(memory: &GpuMemory) -> String {
@@ -551,7 +557,7 @@ mod tests {
         terminal
             .draw(|f| {
                 UsagePanel {
-                    gfx: 35.0,
+                    gfx: Some(35.0),
                     memory,
                     hist_gpu: &history,
                     hist_mem: &history,
@@ -607,6 +613,12 @@ mod tests {
         assert!(rows[1].starts_with("MEM ▊") && rows[1].contains("32.0G / 117.5G"));
         assert!(!rows.concat().contains("GTT"));
         assert!(rows[5].trim_end().ends_with("MEM"));
+    }
+
+    #[test]
+    fn missing_activity_is_not_shown_as_idle() {
+        assert_eq!(super::activity_text(Some(0)), "  0%");
+        assert_eq!(super::activity_text(None), " N/A");
     }
 
     #[test]

@@ -1,15 +1,22 @@
 //! CPU utilization (/proc/stat) + system memory/load (/proc/meminfo, /proc/loadavg).
 
+use std::collections::HashMap;
 use std::fs;
 use std::time::Instant;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Core {
+    pub id: usize,
+    pub percent: f64,
+}
 
 #[derive(Default)]
 pub struct CpuSampler {
     prev_total: u64,
     prev_idle: u64,
-    prev_per: Vec<(u64, u64)>,
+    prev_cores: HashMap<usize, (u64, u64)>,
     pub cpu_percent: f64,
-    pub per_core_percent: Vec<f64>,
+    pub cores: Vec<Core>,
     last: Option<Instant>,
 }
 
@@ -72,31 +79,39 @@ impl CpuSampler {
             self.prev_total = total;
             self.prev_idle = idle;
         }
-        self.per_core_percent.clear();
-        let mut index = 0;
-        for line in lines.filter(|line| line.starts_with("cpu") && !line.starts_with("cpu ")) {
+        self.update_cores(lines);
+    }
+
+    fn update_cores<'a>(&mut self, lines: impl Iterator<Item = &'a str>) {
+        let previous = std::mem::take(&mut self.prev_cores);
+        self.cores.clear();
+        for line in lines {
+            let Some(id) = core_id(line) else { continue };
             let Some((total, idle)) = parse_cpu_line(line) else {
                 continue;
             };
-            let previous = self.prev_per.get(index).copied().unwrap_or((total, idle));
-            let delta_total = total.saturating_sub(previous.0);
-            let delta_idle = idle.saturating_sub(previous.1);
+            let (prev_total, prev_idle) = previous.get(&id).copied().unwrap_or((total, idle));
+            let delta_total = total.saturating_sub(prev_total);
+            let delta_idle = idle.saturating_sub(prev_idle);
             let percent = if delta_total > 0 {
                 ((1.0 - delta_idle as f64 / delta_total as f64) * 100.0).clamp(0.0, 100.0)
             } else {
                 0.0
             };
 
-            self.per_core_percent.push(percent);
-            if let Some(previous) = self.prev_per.get_mut(index) {
-                *previous = (total, idle);
-            } else {
-                self.prev_per.push((total, idle));
-            }
-            index += 1;
+            self.prev_cores.insert(id, (total, idle));
+            self.cores.push(Core { id, percent });
         }
-        self.prev_per.truncate(index);
     }
+}
+
+/// `cpu12 ...` -> 12. Offline CPUs are missing from `/proc/stat`.
+fn core_id(line: &str) -> Option<usize> {
+    line.split_whitespace()
+        .next()?
+        .strip_prefix("cpu")?
+        .parse()
+        .ok()
 }
 
 /// Read the CPU model name from /proc/cpuinfo (first "model name" line).
@@ -203,7 +218,28 @@ impl SystemMem {
 
 #[cfg(test)]
 mod tests {
-    use super::{SystemMem, parse_cpu_line};
+    use super::{Core, CpuSampler, SystemMem, parse_cpu_line};
+
+    #[test]
+    fn cores_keep_their_ids_when_one_goes_offline() {
+        let mut sampler = CpuSampler::default();
+        sampler.update_cores(["cpu0 0 0 0 100", "cpu1 0 0 0 100", "cpu2 50 0 0 50"].into_iter());
+        sampler.update_cores(["cpu0 0 0 0 200", "cpu2 100 0 0 100", "intr 1 2"].into_iter());
+
+        assert_eq!(
+            sampler.cores,
+            [
+                Core {
+                    id: 0,
+                    percent: 0.0
+                },
+                Core {
+                    id: 2,
+                    percent: 50.0
+                }
+            ]
+        );
+    }
 
     #[test]
     fn parse_cpu_line_counts_idle_and_excludes_guest_times() {

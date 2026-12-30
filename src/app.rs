@@ -79,7 +79,7 @@ pub struct App {
     pub section: Section,
     pub hist_cpu: History,
     pub hist_npu: History,
-    pub hist_cores: Vec<History>, // per logical CPU
+    pub hist_cores: HashMap<usize, History>, // by logical CPU ID
     pub npu_info: Option<NpuInfo>,
     pub npu_telemetry: NpuTelemetry,
     pub npu_firmware: Option<NpuFirmware>,
@@ -125,8 +125,20 @@ pub enum NpuTelemetry {
 /// NPU clock and power from the APU's `gpu_metrics` table.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct NpuFirmware {
-    pub clock_mhz: u16,
-    pub power_w: f64,
+    pub clock_mhz: Option<u16>,
+    pub power_w: Option<f64>,
+}
+
+impl NpuFirmware {
+    /// `gpu_metrics` marks unsupported fields with `u16::MAX`.
+    fn new(clock_mhz: u16, power_mw: u16) -> Self {
+        Self {
+            clock_mhz: Some(clock_mhz).filter(|&v| v != u16::MAX),
+            power_w: Some(power_mw)
+                .filter(|&v| v != u16::MAX)
+                .map(|v| f64::from(v) / 1000.0),
+        }
+    }
 }
 
 struct DiscoveredDevices {
@@ -184,7 +196,7 @@ impl App {
             section: Section::Gpu,
             hist_cpu: History::new(HISTORY_CAPACITY),
             hist_npu: History::new(HISTORY_CAPACITY),
-            hist_cores: Vec::new(),
+            hist_cores: HashMap::new(),
             npu_info,
             npu_telemetry: NpuTelemetry::Unavailable,
             npu_firmware: None,
@@ -237,6 +249,8 @@ impl App {
 
         if !same_npu_device(self.npu_info.as_ref(), npu_info.as_ref()) {
             self.hist_npu = History::new(HISTORY_CAPACITY);
+            self.npu_telemetry = NpuTelemetry::Unavailable;
+            self.npu_firmware = None;
         }
         // A rebound or newly attached device can bring a different fan sensor.
         self.system_fan = SystemFan::discover();
@@ -336,13 +350,14 @@ impl App {
         self.hist_cpu.push(self.cpu.cpu_percent.round() as u64);
 
         // per-core history
-        if self.hist_cores.len() != self.cpu.per_core_percent.len() {
-            self.hist_cores = (0..self.cpu.per_core_percent.len())
-                .map(|_| History::new(HISTORY_CAPACITY))
-                .collect();
-        }
-        for (i, p) in self.cpu.per_core_percent.iter().enumerate() {
-            self.hist_cores[i].push(p.round() as u64);
+        let cores = &self.cpu.cores;
+        self.hist_cores
+            .retain(|id, _| cores.iter().any(|core| core.id == *id));
+        for core in cores {
+            self.hist_cores
+                .entry(core.id)
+                .or_insert_with(|| History::new(HISTORY_CAPACITY))
+                .push(core.percent.round() as u64);
         }
 
         // GPU / MEM history per device. Leave sleeping-device histories
@@ -352,8 +367,9 @@ impl App {
                 continue;
             }
             if let Some(app) = gpu.app.as_ref() {
-                let gfx = app.stat.activity.gfx.unwrap_or(0) as u64;
-                gpu.hist_gpu.push(gfx);
+                if let Some(gfx) = app.stat.activity.gfx {
+                    gpu.hist_gpu.push(u64::from(gfx));
+                }
                 let memory = GpuMemory::from_app(app).fullest();
                 gpu.hist_mem.push(memory.percent.round() as u64);
             }
@@ -369,17 +385,16 @@ impl App {
         let firmware = self
             .active_apps()
             .find_map(|app| app.stat.metrics.as_ref()?.get_npu_metrics());
-        let engine_counter = self.npu_info.as_ref().is_some_and(|n| n.engine_counter);
+        // Without a sampled XDNA device the counter exists but nobody reads it.
+        let engine_counter = self.npu_info.as_ref().is_some_and(|n| n.engine_counter)
+            && self.active_apps().any(|app| app.xdna_device_path.is_some());
         let (busy, telemetry) = npu_busy(
             engine_counter,
             npu_sum,
             firmware.as_ref().map(|m| m.npu_busy.as_slice()),
         );
         self.npu_telemetry = telemetry;
-        self.npu_firmware = firmware.map(|m| NpuFirmware {
-            clock_mhz: m.npuclk_freq,
-            power_w: f64::from(m.npu_power) / 1000.0,
-        });
+        self.npu_firmware = firmware.map(|m| NpuFirmware::new(m.npuclk_freq, m.npu_power));
         if let Some(busy) = busy {
             self.hist_npu.push(busy);
         }
@@ -633,7 +648,7 @@ fn detect_npu(apps: &[AppAmdgpuTop]) -> Option<NpuInfo> {
     if let Some(info) = apps.iter().find_map(|app| {
         app.xdna_device_path.as_ref().map(|device_path| {
             let probe = probe_fdinfo(&device_path.accel);
-            NpuInfo::from_device_path(device_path, app.xdna_fw_version.clone(), true, probe)
+            NpuInfo::from_device_path(device_path, app.xdna_fw_version.clone(), probe)
         })
     }) {
         return Some(info);
@@ -646,7 +661,6 @@ impl NpuInfo {
     fn from_device_path(
         device_path: &DevicePath,
         fw_version: Option<String>,
-        fdinfo_supported: bool,
         probe: FdinfoProbe,
     ) -> Self {
         let name = if device_path.device_name.trim().is_empty() {
@@ -660,7 +674,7 @@ impl NpuInfo {
             name,
             bdf: device_path.pci.to_string(),
             fw_version,
-            fdinfo_supported,
+            fdinfo_supported: probe.driver,
             engine_counter: probe.engine_counter,
         }
     }
@@ -841,12 +855,14 @@ impl GpuMemory {
         }
     }
 
+    /// Uses total rather than usable sizes: usable excludes pinned memory, which
+    /// usage includes.
     pub fn from_app(app: &AppAmdgpuTop) -> Self {
         let usage = &app.stat.vram_usage.0;
         Self::new(
             app.device_info.is_apu,
-            (usage.vram.heap_usage, usage.vram.usable_heap_size),
-            (usage.gtt.heap_usage, usage.gtt.usable_heap_size),
+            (usage.vram.heap_usage, usage.vram.total_heap_size),
+            (usage.gtt.heap_usage, usage.gtt.total_heap_size),
         )
     }
 
@@ -867,11 +883,19 @@ mod tests {
     use libamdgpu_top::stat::GpuActivity;
 
     use super::{
-        FdinfoProbe, GpuMemory, NpuInfo, NpuTelemetry, PROCESS_COLUMNS, activate_if_awake,
-        can_open, corrected_activity, npu_busy, pair_by_key, parse_fdinfo_probe,
+        FdinfoProbe, GpuMemory, NpuFirmware, NpuInfo, NpuTelemetry, PROCESS_COLUMNS,
+        activate_if_awake, can_open, corrected_activity, npu_busy, pair_by_key, parse_fdinfo_probe,
         parse_process_rss_kb, same_npu_device, send_process_targets_after_activation,
         sorts_descending,
     };
+
+    #[test]
+    fn unsupported_npu_firmware_fields_are_dropped() {
+        let firmware = NpuFirmware::new(1800, u16::MAX);
+        assert_eq!((firmware.clock_mhz, firmware.power_w), (Some(1800), None));
+        let firmware = NpuFirmware::new(u16::MAX, 1600);
+        assert_eq!((firmware.clock_mhz, firmware.power_w), (None, Some(1.6)));
+    }
 
     #[test]
     fn missing_render_nodes_are_not_openable() {

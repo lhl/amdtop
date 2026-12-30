@@ -120,7 +120,7 @@ pub(super) fn draw(f: &mut Frame, area: Rect, app: &App) {
             right[1],
         );
     }
-    if let Some(text) = firmware_text(app.npu_firmware) {
+    if let Some(text) = app.npu_firmware.map(firmware_text) {
         f.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 format!(" {text}"),
@@ -184,7 +184,7 @@ fn telemetry_label(telemetry: NpuTelemetry, fdinfo_supported: bool) -> &'static 
     match telemetry {
         NpuTelemetry::Fdinfo => "fdinfo telemetry",
         NpuTelemetry::Firmware => "firmware gpu_metrics",
-        NpuTelemetry::Unavailable if fdinfo_supported => "fdinfo has no busy counter",
+        NpuTelemetry::Unavailable if fdinfo_supported => "fdinfo utilization unavailable",
         NpuTelemetry::Unavailable => "detected; fdinfo unavailable",
     }
 }
@@ -199,8 +199,15 @@ fn process_npu_text(engine_counter: bool, npu: i64) -> String {
     }
 }
 
-fn firmware_text(firmware: Option<NpuFirmware>) -> Option<String> {
-    firmware.map(|fw| format!("{} MHz  {:.2} W", fw.clock_mhz, fw.power_w))
+fn firmware_text(firmware: NpuFirmware) -> String {
+    [
+        firmware.clock_mhz.map(|clock| format!("{clock} MHz")),
+        firmware.power_w.map(|power| format!("{power:.2} W")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join("  ")
 }
 
 pub(super) fn process_count(app: &App) -> usize {
@@ -211,7 +218,8 @@ pub(super) fn process_count(app: &App) -> usize {
 
 fn npu_ctx_count(app: &App) -> usize {
     app.active_apps()
-        .map(|a| a.stat.xdna_fdinfo.proc_usage.len())
+        .flat_map(|a| &a.stat.xdna_fdinfo.proc_usage)
+        .map(|process| process.ids_count)
         .sum()
 }
 
@@ -233,7 +241,7 @@ mod tests {
         // fdinfo exists but carries no busy-time counter (in-tree amdxdna).
         assert_eq!(
             telemetry_label(NpuTelemetry::Unavailable, true),
-            "fdinfo has no busy counter"
+            "fdinfo utilization unavailable"
         );
         assert_eq!(
             telemetry_label(NpuTelemetry::Unavailable, false),
@@ -252,10 +260,14 @@ mod tests {
     #[test]
     fn firmware_text_shows_clock_and_power() {
         let fw = NpuFirmware {
-            clock_mhz: 1802,
-            power_w: 1.604,
+            clock_mhz: Some(1802),
+            power_w: Some(1.604),
         };
-        assert_eq!(firmware_text(Some(fw)).as_deref(), Some("1802 MHz  1.60 W"));
-        assert_eq!(firmware_text(None), None);
+        assert_eq!(firmware_text(fw), "1802 MHz  1.60 W");
+        let fw = NpuFirmware {
+            power_w: None,
+            ..fw
+        };
+        assert_eq!(firmware_text(fw), "1802 MHz");
     }
 }

@@ -52,7 +52,7 @@ fn main() {
         println!(
             "  vram: {}M / {}M",
             v.heap_usage >> 20,
-            v.usable_heap_size >> 20
+            v.total_heap_size >> 20
         );
         if let Some(s) = st.sensors.as_ref() {
             let t = s.junction_temp.as_ref().or(s.edge_temp.as_ref());

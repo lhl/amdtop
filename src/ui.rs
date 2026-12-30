@@ -31,7 +31,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
 
     let sections = Sections {
         gpus: app.gpus.len() as u16,
-        core_rows: cpu::grid_dimensions(app.cpu.per_core_percent.len().max(1)).1 as u16,
+        core_rows: cpu::grid_dimensions(app.cpu.cores.len().max(1)).1 as u16,
         npu_contexts: app.has_npu.then(|| npu::process_count(app) as u16),
         collapsed: Section::ALL.map(|section| app.is_collapsed(section)),
     };

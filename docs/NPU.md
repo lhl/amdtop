@@ -559,8 +559,9 @@ journalctl -k -b | grep -iE 'amdxdna|amdnpu'
 
 ### 2. Engine counter
 
-Repeat the Python fdinfo probe. Stop here if no `drm-engine-*` line appears;
-no workload can create a counter that the loaded driver does not implement.
+Repeat the Python fdinfo probe. Without a `drm-engine-*` line, only device
+utilization is available; no workload can create a counter that the loaded
+driver does not implement.
 
 ### 3. XRT runtime
 
