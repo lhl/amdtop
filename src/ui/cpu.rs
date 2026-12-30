@@ -8,7 +8,7 @@ use crate::app::{App, Section};
 use crate::gauge::{self, Kind};
 use crate::theme::{SectionBox, UtilKind};
 
-use super::{render_bar, section_block};
+use super::{render_bar, section_block, stack};
 
 const CPU_VALUE_WIDTH: usize = 15;
 
@@ -47,16 +47,8 @@ pub(super) fn draw(f: &mut Frame, area: Rect, app: &App) {
     }
 
     let w = inner.width as usize;
-    let rl = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(1), // CPU bar
-            Constraint::Length(1), // stats
-            Constraint::Length(1), // MEM
-            Constraint::Length(1), // SWP
-            Constraint::Min(1),    // per-core grid
-        ])
-        .split(inner);
+    // CPU bar, stats, MEM, SWP, per-core grid
+    let rl = stack(inner, [1, 1, 1, 1, inner.height.saturating_sub(4)]);
 
     // CPU aggregate bar (reserve same value field as MEM/SWP so tracks align)
     f.render_widget(

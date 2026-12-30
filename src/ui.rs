@@ -7,7 +7,7 @@
 //! Multi-GPU friendly: bands stack vertically.
 
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::symbols::border;
 use ratatui::text::{Line, Span};
@@ -29,23 +29,28 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         f.render_widget(Block::default().style(Style::default().bg(bg)), area);
     }
 
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints(build_constraints(app))
-        .split(area);
+    let sections = Sections {
+        gpus: app.gpus.len() as u16,
+        core_rows: cpu::grid_dimensions(app.cpu.per_core_percent.len().max(1)).1 as u16,
+        npu_contexts: app.has_npu.then(|| npu::process_count(app) as u16),
+        collapsed: Section::ALL.map(|section| app.is_collapsed(section)),
+    };
+    let [cpu, gpu, npu, processes] = section_heights(area.height.saturating_sub(2), &sections);
+    let rows = stack(area, [1, cpu, gpu, npu, processes]);
 
-    let mut idx = 1;
-    draw_header(f, chunks[0], app);
-    cpu::draw(f, chunks[idx], app);
-    idx += 1;
-    gpu::draw(f, chunks[idx], app);
-    idx += 1;
+    draw_header(f, rows[0], app);
+    cpu::draw(f, rows[1], app);
+    gpu::draw(f, rows[2], app);
     if app.has_npu {
-        npu::draw(f, chunks[idx], app);
-        idx += 1;
+        npu::draw(f, rows[3], app);
     }
-    processes::draw(f, chunks[idx], app);
-    draw_footer(f, chunks[chunks.len() - 1], app);
+    processes::draw(f, rows[4], app);
+    let footer = Rect {
+        y: area.bottom().saturating_sub(1),
+        height: area.height.min(1),
+        ..area
+    };
+    draw_footer(f, footer, app);
     if app.show_help {
         help::draw(f, &app.theme);
     }
@@ -55,38 +60,77 @@ fn page_background(theme_bg: Option<Color>, transparent: bool) -> Option<Color> 
     theme_bg.filter(|_| !transparent)
 }
 
-fn build_constraints(app: &App) -> Vec<Constraint> {
-    let mut c = vec![Constraint::Length(1)];
-    c.push(section_height(app, Section::Cpu));
-    c.push(section_height(app, Section::Gpu));
-    if app.has_npu {
-        c.push(section_height(app, Section::Npu));
-    }
-    c.push(section_height(app, Section::Processes));
-    c.push(Constraint::Length(1));
-    c
+struct Sections {
+    gpus: u16,
+    core_rows: u16,
+    /// `None` without an NPU.
+    npu_contexts: Option<u16>,
+    collapsed: [bool; 4],
 }
 
-fn section_height(app: &App, s: Section) -> Constraint {
-    if app.is_collapsed(s) {
-        return Constraint::Length(3);
+/// Heights of the CPU, GPU, NPU, and process sections, in that order.
+///
+/// Space goes to device identity and current readings first, then a few
+/// process rows, then history graphs. Processes get whatever is left.
+fn section_heights(available: u16, sections: &Sections) -> [u16; 4] {
+    const CPU: usize = 0;
+    const GPU: usize = 1;
+    const NPU: usize = 2;
+    const PROCESSES: usize = 3;
+
+    let gpus = sections.gpus.max(1);
+    let mut full = [
+        6 + sections.core_rows,
+        if sections.gpus == 0 { 3 } else { 2 + 6 * gpus },
+        sections.npu_contexts.map_or(0, |n| 7 + n.min(6)),
+        6,
+    ];
+    for (height, collapsed) in full.iter_mut().zip(sections.collapsed) {
+        if collapsed {
+            *height = (*height).min(3);
+        }
     }
-    let inner = match s {
-        Section::Cpu => {
-            let (_, rows) = cpu::grid_dimensions(app.cpu.per_core_percent.len().max(1));
-            4 + rows as u16
+
+    let mut heights = [0; 4];
+    heights[GPU] = (2 + 2 * gpus).min(full[GPU]).min(available);
+    let mut left = available - heights[GPU];
+    for (section, target) in [
+        (CPU, 3),
+        (NPU, 3),
+        (CPU, 6),
+        (GPU, 2 + 4 * gpus),
+        (NPU, 4),
+        (PROCESSES, 6),
+        (GPU, full[GPU]),
+        (NPU, full[NPU]),
+        (CPU, full[CPU]),
+    ] {
+        let extra = target.min(full[section]).saturating_sub(heights[section]);
+        if extra <= left {
+            heights[section] += extra;
+            left -= extra;
         }
-        Section::Gpu => (6 * app.gpus.len() as u16).max(1),
-        Section::Npu => {
-            let ctx = app
-                .active_apps()
-                .map(|a| a.stat.xdna_fdinfo.proc_usage.len())
-                .sum::<usize>();
-            5 + ctx.min(6) as u16
-        }
-        Section::Processes => return Constraint::Min(13),
-    };
-    Constraint::Length(inner + 2)
+    }
+
+    // Borders, the table header, and one process.
+    if !sections.collapsed[PROCESSES] && heights[PROCESSES] + left >= 4 {
+        heights[PROCESSES] += left;
+    }
+    heights
+}
+
+/// Rows from the top of `area`, clipped to its height.
+fn stack(area: Rect, heights: impl IntoIterator<Item = u16>) -> Vec<Rect> {
+    let mut y = area.y;
+    heights
+        .into_iter()
+        .map(|height| {
+            let height = height.min(area.bottom().saturating_sub(y));
+            let row = Rect { y, height, ..area };
+            y += height;
+            row
+        })
+        .collect()
 }
 
 // ---------- shared ----------
@@ -229,7 +273,66 @@ fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
 mod tests {
     use ratatui::style::Color;
 
-    use super::{civil, collapse_indicator, page_background};
+    use ratatui::layout::Rect;
+
+    use super::{Sections, civil, collapse_indicator, page_background, section_heights, stack};
+
+    /// Strix Halo: 32 threads, one GPU, one NPU.
+    const STRIX_HALO: Sections = Sections {
+        gpus: 1,
+        core_rows: 8,
+        npu_contexts: Some(0),
+        collapsed: [false; 4],
+    };
+
+    // Terminal height minus the header and footer.
+    #[test]
+    fn full_layout_is_unchanged_on_tall_terminals() {
+        assert_eq!(section_heights(48 - 2, &STRIX_HALO), [14, 8, 7, 17]);
+    }
+
+    #[test]
+    fn medium_terminals_drop_the_core_grid_first() {
+        assert_eq!(section_heights(36 - 2, &STRIX_HALO), [6, 8, 7, 13]);
+    }
+
+    #[test]
+    fn small_terminals_keep_every_device_and_some_processes() {
+        assert_eq!(section_heights(24 - 2, &STRIX_HALO), [6, 6, 4, 6]);
+    }
+
+    #[test]
+    fn tiny_terminals_drop_processes_before_devices() {
+        assert_eq!(section_heights(12 - 2, &STRIX_HALO), [3, 4, 3, 0]);
+        assert_eq!(section_heights(3, &STRIX_HALO), [0, 3, 0, 0]);
+        assert_eq!(section_heights(0, &STRIX_HALO), [0; 4]);
+    }
+
+    #[test]
+    fn every_gpu_keeps_identity_and_gauges_on_small_terminals() {
+        let sections = Sections {
+            gpus: 4,
+            npu_contexts: None,
+            ..STRIX_HALO
+        };
+        assert_eq!(section_heights(24 - 2, &sections), [6, 10, 0, 6]);
+    }
+
+    #[test]
+    fn collapsed_sections_stay_three_rows() {
+        let sections = Sections {
+            collapsed: [true; 4],
+            ..STRIX_HALO
+        };
+        assert_eq!(section_heights(46, &sections), [3; 4]);
+    }
+
+    #[test]
+    fn stacked_rows_are_clipped_to_the_area() {
+        let rows = stack(Rect::new(2, 1, 10, 4), [1, 2, 5, 1]);
+        let spans: Vec<_> = rows.iter().map(|row| (row.y, row.height)).collect();
+        assert_eq!(spans, [(1, 1), (2, 2), (4, 1), (5, 0)]);
+    }
 
     #[test]
     fn transparency_overrides_the_theme_background() {

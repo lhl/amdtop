@@ -10,7 +10,7 @@ use crate::gauge::{self, BlockStyle, Kind};
 use crate::history::History;
 use crate::theme::{SectionBox, Theme, UtilKind};
 
-use super::{render_bar, section_block};
+use super::{render_bar, section_block, stack};
 
 const GPU_VALUE_WIDTH: usize = 15;
 
@@ -65,11 +65,9 @@ pub(super) fn draw(f: &mut Frame, area: Rect, app: &App) {
         return;
     }
 
-    // each GPU = 6-row band
-    let bands = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints((0..app.gpus.len()).map(|_| Constraint::Length(6)))
-        .split(inner);
+    // Each GPU gets an equal band of up to 6 rows.
+    let band_height = (inner.height / app.gpus.len() as u16).clamp(1, 6);
+    let bands = stack(inner, app.gpus.iter().map(|_| band_height));
 
     for (i, gpu) in app.gpus.iter().enumerate() {
         let band = bands[i];
@@ -89,10 +87,7 @@ pub(super) fn draw(f: &mut Frame, area: Rect, app: &App) {
             .constraints([Constraint::Length(38), Constraint::Min(20)])
             .split(band);
 
-        let left = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Length(1); 5])
-            .split(cols[0]);
+        let left = stack(cols[0], [1; 5]);
 
         // line 0: GPU index + name
         let name = &gpu.device_path.device_name;
@@ -197,17 +192,14 @@ struct UsagePanel<'a> {
 
 impl UsagePanel<'_> {
     fn draw(&self, f: &mut Frame, area: Rect, theme: &Theme, style: &BlockStyle) {
-        // The GTT gauge takes a graph row so the band stays 6 rows.
+        // Gauges come first; graphs and their labels use the remaining rows.
         let gtt_rows = u16::from(self.memory.gtt.is_some());
-        let graph_rows = 3 - gtt_rows;
-        let [gpu_bar, mem_bar, gtt_bar, graphs, labels] = Layout::vertical([
-            Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Length(gtt_rows),
-            Constraint::Length(graph_rows),
-            Constraint::Length(1),
-        ])
-        .areas(area);
+        let spare = area.height.saturating_sub(2 + gtt_rows);
+        let graph_rows = spare.saturating_sub(1).min(3 - gtt_rows);
+        let label_rows = u16::from(graph_rows > 0);
+        let rows = stack(area, [1, 1, gtt_rows, graph_rows, label_rows]);
+        let (gpu_bar, mem_bar, gtt_bar) = (rows[0], rows[1], rows[2]);
+        let (graphs, labels) = (rows[3], rows[4]);
 
         let width = area.width as usize;
         let label_width = if self.memory.gtt.is_some() { 4 } else { 3 };
@@ -296,10 +288,7 @@ fn draw_unavailable_gpu(
         .direction(Direction::Horizontal)
         .constraints([Constraint::Length(38), Constraint::Min(20)])
         .split(band);
-    let left = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(1); 5])
-        .split(cols[0]);
+    let left = stack(cols[0], [1; 5]);
 
     f.render_widget(
         Paragraph::new(Line::from(vec![
@@ -331,15 +320,7 @@ fn draw_unavailable_gpu(
         left[2],
     );
 
-    let right = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Length(3),
-            Constraint::Length(1),
-        ])
-        .split(cols[1]);
+    let right = stack(cols[1], [1, 1, 3, 1]);
     let width = cols[1].width as usize;
     f.render_widget(
         Paragraph::new(render_bar(
@@ -559,10 +540,14 @@ mod tests {
     const GIB: u64 = 1 << 30;
 
     fn render_usage(memory: GpuMemory) -> Vec<String> {
+        render_usage_rows(memory, 6)
+    }
+
+    fn render_usage_rows(memory: GpuMemory, height: u16) -> Vec<String> {
         let mut history = History::new(80);
         history.push(100);
         let theme = Theme::load(DEFAULT_THEME);
-        let mut terminal = Terminal::new(TestBackend::new(80, 6)).expect("test terminal");
+        let mut terminal = Terminal::new(TestBackend::new(80, height)).expect("test terminal");
         terminal
             .draw(|f| {
                 UsagePanel {
@@ -575,7 +560,7 @@ mod tests {
             })
             .expect("draw usage panel");
         let buffer = terminal.backend().buffer();
-        (0..6)
+        (0..height)
             .map(|y| (0..80).map(|x| buffer[(x, y)].symbol()).collect())
             .collect()
     }
@@ -599,6 +584,19 @@ mod tests {
         assert_eq!(track_start(&rows[1]), Some(5));
         assert_eq!(track_start(&rows[2]), Some(5));
         assert!(rows[5].contains("GPU util") && rows[5].contains("MEM fullest: VRAM"));
+    }
+
+    #[test]
+    fn short_bands_keep_gauges_and_drop_graphs() {
+        let small = GpuMemory::new(true, (0, GIB / 2), (32 * GIB, 117 * GIB));
+        let rows = render_usage_rows(small, 2);
+        assert!(rows[0].starts_with("GPU ▊") && rows[1].starts_with("MEM ▊"));
+        let rows = render_usage_rows(small, 4);
+        assert!(rows[1].starts_with("MEM ▊") && rows[3].starts_with("GPU util"));
+
+        let large = GpuMemory::new(true, (58 * GIB, 64 * GIB), (109 << 20, 32 * GIB));
+        let rows = render_usage_rows(large, 4);
+        assert!(rows[1].starts_with("VRAM") && rows[2].starts_with("GTT"));
     }
 
     #[test]

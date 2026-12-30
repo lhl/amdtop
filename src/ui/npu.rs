@@ -8,7 +8,7 @@ use crate::app::{App, NpuFirmware, NpuTelemetry, Section};
 use crate::gauge::{self, Kind};
 use crate::theme::{SectionBox, UtilKind};
 
-use super::{render_bar, section_block};
+use super::{render_bar, section_block, stack};
 
 pub(super) fn draw(f: &mut Frame, area: Rect, app: &App) {
     let block = section_block(app, Section::Npu, "NPU", SectionBox::Npu);
@@ -44,23 +44,12 @@ pub(super) fn draw(f: &mut Frame, area: Rect, app: &App) {
         return;
     }
 
-    let top_table = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(4), Constraint::Min(0)])
-        .split(inner);
+    let top_table = stack(inner, [4, inner.height.saturating_sub(4)]);
     let cols = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Length(38), Constraint::Min(20)])
         .split(top_table[0]);
-    let left = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Length(1),
-        ])
-        .split(cols[0]);
+    let left = stack(cols[0], [1; 4]);
 
     f.render_widget(
         Paragraph::new(Line::from(vec![
@@ -105,14 +94,7 @@ pub(super) fn draw(f: &mut Frame, area: Rect, app: &App) {
     );
 
     let npu_pct = has_busy.then(|| app.hist_npu.latest() as f64);
-    let right = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(1),
-            Constraint::Length(2),
-            Constraint::Min(0),
-        ])
-        .split(cols[1]);
+    let right = stack(cols[1], [1, 2, 1]);
     f.render_widget(
         Paragraph::new(render_bar(
             app,
@@ -121,15 +103,13 @@ pub(super) fn draw(f: &mut Frame, area: Rect, app: &App) {
         right[0],
     );
     if has_busy {
-        let graph = app
-            .hist_npu
-            .braille_graph(cols[1].width as usize, 2, app.theme.npu());
-        let grows = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Length(1), Constraint::Length(1)])
-            .split(right[1]);
-        for (line, area) in graph.into_iter().zip(grows.iter().copied()) {
-            f.render_widget(Paragraph::new(line), area);
+        let graph = app.hist_npu.braille_graph(
+            right[1].width as usize,
+            right[1].height as usize,
+            app.theme.npu(),
+        );
+        for (line, row) in graph.into_iter().zip(right[1].rows()) {
+            f.render_widget(Paragraph::new(line), row);
         }
     } else {
         f.render_widget(
@@ -221,6 +201,12 @@ fn process_npu_text(engine_counter: bool, npu: i64) -> String {
 
 fn firmware_text(firmware: Option<NpuFirmware>) -> Option<String> {
     firmware.map(|fw| format!("{} MHz  {:.2} W", fw.clock_mhz, fw.power_w))
+}
+
+pub(super) fn process_count(app: &App) -> usize {
+    app.active_apps()
+        .map(|a| a.stat.xdna_fdinfo.proc_usage.len())
+        .sum()
 }
 
 fn npu_ctx_count(app: &App) -> usize {
