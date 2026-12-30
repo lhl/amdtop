@@ -1,4 +1,5 @@
-use std::io;
+use std::io::{self, Write};
+use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -10,6 +11,8 @@ use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 
 mod app;
+mod cli;
+mod clock;
 mod config;
 mod cpu;
 mod gauge;
@@ -17,15 +20,19 @@ mod history;
 mod memory;
 mod processes;
 mod scroll;
+mod snapshot;
 mod system_fan;
 mod theme;
 mod ui;
+mod units;
 
 use app::App;
 
 type Tui = Terminal<CrosstermBackend<io::Stdout>>;
 
 const TICK: Duration = Duration::from_secs(1);
+/// Exit status for invalid options. Runtime errors use 1.
+const USAGE_ERROR: u8 = 2;
 const BACKEND_NO_DROP_ENV: &str = "AGT_NO_DROP";
 
 struct SampleClock {
@@ -52,21 +59,49 @@ impl SampleClock {
     }
 }
 
-fn main() -> io::Result<()> {
-    if handle_cli()? {
-        return Ok(());
+fn main() -> ExitCode {
+    let command = match cli::parse(std::env::args_os().skip(1)) {
+        Ok(command) => command,
+        Err(message) => {
+            eprintln!("amdtop: {message}\nTry 'amdtop --help'.");
+            return ExitCode::from(USAGE_ERROR);
+        }
+    };
+    let result = match command {
+        cli::Command::Help => write_stdout(&format!(
+            "amdtop {}\n\n{}\n",
+            env!("CARGO_PKG_VERSION"),
+            cli::USAGE
+        )),
+        cli::Command::Version => write_stdout(&format!("amdtop {}\n", env!("CARGO_PKG_VERSION"))),
+        cli::Command::Snapshot(options) => {
+            configure_backend();
+            snapshot::run(&options, &mut io::stdout().lock())
+        }
+        cli::Command::Monitor => monitor(),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("amdtop: {error}");
+            ExitCode::FAILURE
+        }
     }
+}
 
+fn write_stdout(text: &str) -> io::Result<()> {
+    match io::stdout().write_all(text.as_bytes()) {
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        result => result,
+    }
+}
+
+fn monitor() -> io::Result<()> {
     configure_backend();
     let mut app = App::init();
     let mut session = TerminalSession::start()?;
     let run_result = run(session.terminal_mut(), &mut app);
-    let restore_result = session.restore();
-
-    match run_result {
-        Err(error) => Err(error),
-        Ok(()) => restore_result,
-    }
+    run_result.and(session.restore())
 }
 
 fn configure_backend() {
@@ -80,38 +115,6 @@ fn configure_backend() {
 
 fn should_set_no_drop(current: Option<&std::ffi::OsStr>) -> bool {
     current.is_none()
-}
-
-fn handle_cli() -> io::Result<bool> {
-    let mut args = std::env::args_os().skip(1);
-    let Some(arg) = args.next() else {
-        return Ok(false);
-    };
-
-    if args.next().is_some() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "amdtop accepts at most one option",
-        ));
-    }
-
-    match arg.to_str() {
-        Some("-h" | "--help") => {
-            println!(
-                "amdtop {}\n\nUsage: amdtop [OPTIONS]\n\nOptions:\n  -h, --help       Print help\n  -V, --version    Print version",
-                env!("CARGO_PKG_VERSION")
-            );
-            Ok(true)
-        }
-        Some("-V" | "--version") => {
-            println!("amdtop {}", env!("CARGO_PKG_VERSION"));
-            Ok(true)
-        }
-        _ => Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("unknown option: {}", arg.to_string_lossy()),
-        )),
-    }
 }
 
 struct TerminalSession {

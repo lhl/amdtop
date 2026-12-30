@@ -9,7 +9,9 @@ use crate::cpu::SystemMem;
 use crate::gauge::{self, Kind};
 use crate::theme::{SectionBox, UtilKind};
 
-use super::{fmt_bytes, render_bar, section_block, stack};
+use crate::units::{fmt_bytes, fmt_rate};
+
+use super::{render_bar, section_block, stack};
 
 const CPU_VALUE_WIDTH: usize = 15;
 
@@ -65,29 +67,12 @@ pub(super) fn draw(f: &mut Frame, area: Rect, app: &App) {
         rl[0],
     );
 
-    // libamdgpu_top exposes CPU sensors only through an APU device.
-    let cpu_sensors = app
-        .active_apps()
-        .find(|app| app.device_info.is_apu)
-        .and_then(|app| app.stat.sensors.as_ref());
-    let tctl = cpu_sensors.and_then(|sensors| sensors.tctl);
-    let freq = cpu_sensors
-        .and_then(|sensors| {
-            sensors
-                .all_cpu_core_freq_info
-                .iter()
-                .map(|core| core.cur)
-                .max()
-        })
-        .filter(|&mhz| mhz > 0);
-    let package_power = cpu_sensors
-        .and_then(|sensors| sensors.average_power.as_ref())
-        .map(|power| power.value);
+    let sensors = app.cpu_sensors();
     let mut spans = vec![
         Span::styled(
             format!(
                 " {} ",
-                freq.map_or_else(
+                sensors.frequency_mhz.map_or_else(
                     || "—".into(),
                     |mhz| format!("{:.2} GHz", f64::from(mhz) / 1000.0)
                 )
@@ -97,14 +82,18 @@ pub(super) fn draw(f: &mut Frame, area: Rect, app: &App) {
         Span::styled(
             format!(
                 " {} ",
-                tctl.map_or_else(|| "—".into(), |temp| format!("{}°C", temp / 1000))
+                sensors
+                    .temperature_celsius
+                    .map_or_else(|| "—".into(), |temp| format!("{temp}°C"))
             ),
             Style::default().fg(app.theme.temp().sample(0.6)),
         ),
         Span::styled(
             format!(
                 " {} ",
-                package_power.map_or_else(|| "—".into(), |watts| format!("{watts}W"))
+                sensors
+                    .power_watts
+                    .map_or_else(|| "—".into(), |watts| format!("{watts}W"))
             ),
             Style::default().fg(app.theme.power()),
         ),
@@ -282,16 +271,6 @@ fn memory_detail_text(mem: &SystemMem) -> String {
     text
 }
 
-fn fmt_rate(bytes_per_second: u64) -> String {
-    const KIB: u64 = 1 << 10;
-    const MIB: u64 = 1 << 20;
-    if bytes_per_second < MIB {
-        format!("{}K/s", bytes_per_second / KIB)
-    } else {
-        format!("{}/s", fmt_bytes(bytes_per_second))
-    }
-}
-
 fn fmt_gb(gb: f64) -> String {
     format!("{gb:.1}G")
 }
@@ -319,7 +298,7 @@ fn short_model(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        fmt_gb, fmt_rate, grid_dimensions, memory_activity_text, memory_detail_text, short_model,
+        fmt_gb, grid_dimensions, memory_activity_text, memory_detail_text, short_model,
         system_fan_text,
     };
     use crate::cpu::SystemMem;
@@ -389,7 +368,6 @@ mod tests {
             memory_detail_text(&busy_memory()),
             " shared 2.0G  cached 60.0G  dirty —  /tmp 6.0G/62.0G"
         );
-        assert_eq!(fmt_rate(1023), "0K/s");
     }
 
     #[test]

@@ -49,6 +49,10 @@ fn parse_cpu_line(line: &str) -> Option<(u64, u64)> {
 }
 
 impl CpuSampler {
+    pub fn is_measured(&self) -> bool {
+        self.prev_total > 0
+    }
+
     pub fn tick(&mut self) {
         let now = Instant::now();
         if self.last.is_none() {
@@ -131,6 +135,8 @@ pub fn cpu_model() -> String {
 }
 
 pub struct SystemMem {
+    /// Whether `/proc/meminfo` and `/proc/loadavg` were read.
+    pub known: bool,
     pub mem_total_kb: u64,
     pub mem_avail_kb: u64,
     pub swap_total_kb: u64,
@@ -147,6 +153,7 @@ pub struct SystemMem {
 impl Default for SystemMem {
     fn default() -> Self {
         Self {
+            known: false,
             mem_total_kb: 1,
             mem_avail_kb: 1,
             swap_total_kb: 0,
@@ -164,12 +171,11 @@ impl Default for SystemMem {
 
 impl SystemMem {
     pub fn tick(&mut self) {
-        if let Ok(contents) = fs::read_to_string("/proc/meminfo") {
-            self.update_meminfo(&contents);
-        }
-        if let Ok(contents) = fs::read_to_string("/proc/loadavg") {
-            self.update_loadavg(&contents);
-        }
+        let meminfo = fs::read_to_string("/proc/meminfo");
+        let loadavg = fs::read_to_string("/proc/loadavg");
+        self.known = meminfo.is_ok() && loadavg.is_ok();
+        self.update_meminfo(&meminfo.unwrap_or_default());
+        self.update_loadavg(&loadavg.unwrap_or_default());
         self.activity.tick();
     }
 

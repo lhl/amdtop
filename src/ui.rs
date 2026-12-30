@@ -14,6 +14,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 
 use crate::app::{App, Section};
+use crate::clock::Utc;
 use crate::gauge;
 use crate::theme::SectionBox;
 
@@ -172,16 +173,6 @@ fn render_bar(app: &App, bar: gauge::Bar<'_>) -> Line<'static> {
     gauge::bar(bar, &app.theme, gauge::block_style(app.block_style))
 }
 
-fn fmt_bytes(bytes: u64) -> String {
-    const GIB: u64 = 1 << 30;
-    const MIB: u64 = 1 << 20;
-    if bytes >= GIB {
-        format!("{:.1}G", bytes as f64 / GIB as f64)
-    } else {
-        format!("{}M", bytes / MIB)
-    }
-}
-
 // ---------- header ----------
 
 fn draw_header(f: &mut Frame, area: Rect, app: &App) {
@@ -216,28 +207,15 @@ fn draw_header(f: &mut Frame, area: Rect, app: &App) {
 }
 
 fn clock_string() -> String {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_secs());
-    let (m, d, hh, mm, ss) = civil(secs);
-    format!("{m:02} {d:02} {hh:02}:{mm:02}:{ss:02} UTC")
-}
-
-fn civil(secs: u64) -> (u64, u64, u64, u64, u64) {
-    let days = secs / 86400;
-    let rem = secs % 86400;
-    let hh = rem / 3600;
-    let mm = (rem % 3600) / 60;
-    let ss = rem % 60;
-    let z = days as i64 + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    (m, d, hh, mm, ss)
+    let Utc {
+        month,
+        day,
+        hour,
+        minute,
+        second,
+        ..
+    } = Utc::now();
+    format!("{month:02} {day:02} {hour:02}:{minute:02}:{second:02} UTC")
 }
 
 // ---------- footer ----------
@@ -292,9 +270,7 @@ mod tests {
 
     use crate::app::{App, NpuInfo, Section};
 
-    use super::{
-        Sections, civil, collapse_indicator, draw, page_background, section_heights, stack,
-    };
+    use super::{Sections, collapse_indicator, draw, page_background, section_heights, stack};
 
     fn render(app: &mut App, width: u16, height: u16) -> String {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test terminal");
@@ -437,12 +413,6 @@ mod tests {
         assert_eq!(page_background(theme_bg, false), theme_bg);
         assert_eq!(page_background(theme_bg, true), None);
         assert_eq!(page_background(None, false), None);
-    }
-
-    #[test]
-    fn civil_converts_known_utc_timestamps() {
-        assert_eq!(civil(0), (1, 1, 0, 0, 0));
-        assert_eq!(civil(951_782_400), (2, 29, 0, 0, 0));
     }
 
     #[test]

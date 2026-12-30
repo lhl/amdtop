@@ -1,16 +1,20 @@
-use libamdgpu_top::AMDGPU::MetricsInfo;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-use crate::app::{App, GpuDevice, GpuMemory, MemPool, Section};
+use crate::app::{
+    App, GpuDevice, GpuMemory, MemPool, Section, dram_bandwidth, effective_power_cap,
+    supported_metric,
+};
 use crate::gauge::{self, BlockStyle, Kind};
 use crate::history::History;
 use crate::theme::{SectionBox, Theme, UtilKind};
 
-use super::{fmt_bytes, render_bar, section_block, stack};
+use crate::units::fmt_bytes;
+
+use super::{render_bar, section_block, stack};
 
 const GPU_VALUE_WIDTH: usize = 15;
 
@@ -417,12 +421,6 @@ fn thermal_metrics(
     metrics
 }
 
-fn effective_power_cap(current_watts: u32, default_watts: u32) -> Option<u32> {
-    [current_watts, default_watts]
-        .into_iter()
-        .find(|watts| *watts > 0)
-}
-
 fn power_text(average_watts: Option<u32>, cap_watts: Option<u32>) -> String {
     match (average_watts, cap_watts) {
         (Some(average), Some(cap)) => format!("{average}/{cap}W"),
@@ -459,14 +457,8 @@ fn fan_text(rpm: Option<u32>, is_apu: bool) -> String {
 }
 
 fn gpu_memory_bandwidth(a: &libamdgpu_top::app::AppAmdgpuTop) -> String {
-    let (dram_reads, dram_writes) = a.stat.metrics.as_ref().map_or((None, None), |metrics| {
-        (
-            metrics.get_average_dram_reads(),
-            metrics.get_average_dram_writes(),
-        )
-    });
-
-    memory_bandwidth_text(a.stat.activity.umc, dram_reads, dram_writes)
+    let (reads, writes) = dram_bandwidth(a);
+    memory_bandwidth_text(a.stat.activity.umc, reads, writes)
 }
 
 fn memory_bandwidth_text(
@@ -490,10 +482,6 @@ fn memory_bandwidth_text(
         (None, Some(throughput)) => throughput,
         (None, None) => String::new(),
     }
-}
-
-fn supported_metric(value: Option<u16>) -> Option<u16> {
-    value.filter(|value| *value != u16::MAX)
 }
 
 fn fmt_bandwidth_rate(mb_per_second: u16) -> String {

@@ -9,6 +9,7 @@ use ratatui::widgets::{Paragraph, Row, Table};
 use crate::app::{App, Section};
 use crate::processes::{Column, Engines, GpuClient, Process};
 use crate::theme::{SectionBox, Theme};
+use crate::units::fmt_bytes;
 
 use super::section_block;
 
@@ -279,18 +280,8 @@ fn process_title(name: &str, first: usize, page: usize, total: usize) -> String 
     format!("{name} {}-{last}/{total}", first + 1)
 }
 
-const KIB_PER_MIB: u64 = 1 << 10;
-const KIB_PER_GIB: u64 = 1 << 20;
-
 fn fmt_kib(kib: Option<u64>) -> String {
-    let Some(kib) = kib else {
-        return "—".to_string();
-    };
-    if kib >= KIB_PER_GIB {
-        format!("{:.1}G", kib as f64 / KIB_PER_GIB as f64)
-    } else {
-        format!("{}M", kib / KIB_PER_MIB)
-    }
+    kib.map_or_else(|| "—".into(), |kib| fmt_bytes(kib.saturating_mul(1024)))
 }
 
 fn fmt_change(kib: Option<i64>) -> String {
@@ -303,7 +294,7 @@ fn fmt_change(kib: Option<i64>) -> String {
         -1 => "-",
         _ => return "0".to_string(),
     };
-    if size < KIB_PER_MIB {
+    if size < 1024 {
         format!("{sign}{size}K")
     } else {
         format!("{sign}{}", fmt_kib(Some(size)))

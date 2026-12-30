@@ -258,6 +258,14 @@ fn list_pids(proc: &Path) -> Vec<i32> {
     )
 }
 
+/// Arguments joined with spaces. `None` when unreadable or empty.
+pub fn read_command(proc: &Path, pid: i32) -> Option<String> {
+    let bytes = fs::read(proc.join(pid.to_string()).join("cmdline")).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    let command = text.trim_end_matches('\0').replace('\0', " ");
+    (!command.is_empty()).then_some(command)
+}
+
 struct Stat {
     name: String,
     kernel_thread: bool,
@@ -315,7 +323,7 @@ mod tests {
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
 
-    use super::{Client, Engines, GpuClient, Process, ProcessSampler};
+    use super::{Client, Engines, GpuClient, Process, ProcessSampler, read_command};
 
     const HZ: u64 = 100;
     const GPU_A: &str = "0000:03:00.0";
@@ -533,5 +541,16 @@ mod tests {
         proc.write(10, "status", "VmSize:\t1 kB\nVmRSS:\t5 MB\nVmSwap:\tx kB\n");
         let rows = proc.sample(1, false, vec![client(10, GPU_A, 100)]);
         assert_eq!((rows[0].rss_kib, rows[0].swap_kib), (None, None));
+    }
+
+    #[test]
+    fn command_arguments_are_joined() {
+        let proc = FakeProc::new("command");
+        assert_eq!(read_command(&proc.root, 10), None);
+        proc.write(10, "cmdline", "server\0--port\080\0");
+        assert_eq!(
+            read_command(&proc.root, 10).as_deref(),
+            Some("server --port 80")
+        );
     }
 }

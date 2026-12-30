@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
-use libamdgpu_top::AMDGPU::ASIC_NAME;
+use libamdgpu_top::AMDGPU::{ASIC_NAME, MetricsInfo};
 use libamdgpu_top::app::{AppAmdgpuTop, AppOption};
 use libamdgpu_top::{DevicePath, GetNpuMetrics, stat};
 
@@ -43,6 +43,7 @@ pub struct GpuDevice {
     pub hist_mem: History,
     /// Processes with two readings, so their engine usage is known.
     measured_pids: HashSet<i32>,
+    measured_npu_pids: HashSet<i32>,
 }
 
 impl GpuDevice {
@@ -53,6 +54,7 @@ impl GpuDevice {
             hist_gpu: History::new(HISTORY_CAPACITY),
             hist_mem: History::new(HISTORY_CAPACITY),
             measured_pids: HashSet::new(),
+            measured_npu_pids: HashSet::new(),
         }
     }
 
@@ -97,6 +99,13 @@ pub struct App {
     system_fan: Option<SystemFan>,
     pub system_fan_rpm: Option<u32>,
     process_index_sender: Sender<Vec<DevicePath>>,
+}
+
+#[derive(Default)]
+pub struct CpuSensors {
+    pub frequency_mhz: Option<u32>,
+    pub temperature_celsius: Option<i64>,
+    pub power_watts: Option<u32>,
 }
 
 #[derive(Clone, Debug)]
@@ -173,6 +182,15 @@ impl App {
             .and_then(|path| CollapseState::load_from(path).ok())
             .unwrap_or_default();
         Self::new(discover_devices(), state, state_path)
+    }
+
+    /// Ignores and never writes the user's settings.
+    pub fn for_snapshot(all_processes: bool) -> Self {
+        let state = CollapseState {
+            all_processes,
+            ..CollapseState::default()
+        };
+        Self::new(discover_devices(), state, None)
     }
 
     /// An app with no devices that does not touch the user's settings.
@@ -389,6 +407,30 @@ impl App {
         self.gpus.iter().filter_map(|gpu| gpu.app.as_ref())
     }
 
+    /// `libamdgpu_top` exposes CPU sensors only through an APU device.
+    pub fn cpu_sensors(&self) -> CpuSensors {
+        self.active_apps()
+            .find(|app| app.device_info.is_apu)
+            .and_then(|app| app.stat.sensors.as_ref())
+            .map_or_else(CpuSensors::default, |sensors| CpuSensors {
+                frequency_mhz: sensors
+                    .all_cpu_core_freq_info
+                    .iter()
+                    .map(|core| core.cur)
+                    .max()
+                    .filter(|&mhz| mhz > 0),
+                temperature_celsius: sensors.tctl.map(|millidegrees| millidegrees / 1000),
+                power_watts: sensors.average_power.as_ref().map(|power| power.value),
+            })
+    }
+
+    /// Whether an NPU client has two readings, so its usage is known.
+    pub fn npu_client_measured(&self, pid: i32) -> bool {
+        self.gpus
+            .iter()
+            .any(|gpu| gpu.measured_npu_pids.contains(&pid))
+    }
+
     /// The backend reads NPU fdinfo only through an active APU device.
     pub fn npu_sampled(&self) -> bool {
         self.active_apps().any(|app| app.xdna_device_path.is_some())
@@ -401,11 +443,19 @@ impl App {
             if let Some(app) = gpu.app.as_mut() {
                 let previous: HashSet<i32> =
                     app.stat.fdinfo.pre_proc_usage_map.keys().copied().collect();
+                let previous_npu = app
+                    .stat
+                    .xdna_fdinfo
+                    .pre_proc_usage_map
+                    .keys()
+                    .copied()
+                    .collect();
                 // The backend sets this only when it read fdinfo.
                 app.stat.fdinfo.interval = Duration::ZERO;
                 app.update(interval);
                 if app.stat.fdinfo.interval > Duration::ZERO {
                     gpu.measured_pids = previous;
+                    gpu.measured_npu_pids = previous_npu;
                 }
                 app.stat.activity = corrected_activity(
                     app.device_info.asic_name,
@@ -880,6 +930,26 @@ fn npu_busy(
         Some(busy) => (Some(u64::from(busy)), NpuTelemetry::Firmware),
         None => (None, NpuTelemetry::Unavailable),
     }
+}
+
+pub fn effective_power_cap(current_watts: u32, default_watts: u32) -> Option<u32> {
+    [current_watts, default_watts]
+        .into_iter()
+        .find(|watts| *watts > 0)
+}
+
+pub fn supported_metric(value: Option<u16>) -> Option<u16> {
+    value.filter(|value| *value != u16::MAX)
+}
+
+/// DRAM reads and writes in MB/s, on APUs whose firmware reports them.
+pub fn dram_bandwidth(app: &AppAmdgpuTop) -> (Option<u16>, Option<u16>) {
+    app.stat.metrics.as_ref().map_or((None, None), |metrics| {
+        (
+            supported_metric(metrics.get_average_dram_reads()),
+            supported_metric(metrics.get_average_dram_writes()),
+        )
+    })
 }
 
 /// APUs with more dedicated VRAM than this show VRAM and GTT separately.
