@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::Duration;
 
+use libamdgpu_top::AMDGPU::ASIC_NAME;
 use libamdgpu_top::app::{AppAmdgpuTop, AppOption};
 use libamdgpu_top::{DevicePath, GetNpuMetrics, stat};
 
@@ -122,27 +123,27 @@ struct DiscoveredDevices {
     npu_info: Option<NpuInfo>,
 }
 
-/// `libamdgpu_top` reports GPU activity from the PPSM `average_*_activity`
-/// fields of the `gpu_metrics` sysfs file. For devices whose `gpu_metrics`
-/// header uses format revision 2 (e.g. the Steam Deck's VANGOGH dGPU) it
-/// assumes an APU and divides those values by 100, so real utilization is
-/// collapsed to 0% even at full load.
+/// Correct the Steam Deck GPU activity reported by `libamdgpu_top`.
 ///
-/// The kernel's `*_busy_percent` sysfs attributes are authoritative (0-100)
-/// and are correct on the Deck, so prefer them and fall back to the PPSM
-/// value only when an attribute is absent (e.g. `mem_busy_percent` does not
-/// exist on the Deck).
-fn corrected_activity(app: &AppAmdgpuTop) -> stat::GpuActivity {
-    let base = Path::new(&app.device_path.sysfs_path);
-    let from_sysfs = |name: &str| -> Option<u16> {
-        fs::read_to_string(base.join(name))
-            .ok()
-            .and_then(|s| s.trim().parse().ok())
-    };
+/// `libamdgpu_top` 0.11.5 treats activity in every `gpu_metrics` v2.x table as
+/// hundredths of a percent. Van Gogh with current firmware reports whole
+/// percent instead, so its utilization collapses to 0%. The kernel knows which
+/// firmware interface is in use and normalizes the `*_busy_percent` attributes,
+/// so prefer those there. Other ASICs keep the backend value: Raven can report
+/// a constant 100% through sysfs, and reading it may wake a sleeping dGPU.
+fn corrected_activity(
+    asic: ASIC_NAME,
+    backend: stat::GpuActivity,
+    read_sysfs: impl FnOnce() -> stat::GpuActivity,
+) -> stat::GpuActivity {
+    if asic != ASIC_NAME::CHIP_VANGOGH {
+        return backend;
+    }
+    let sysfs = read_sysfs();
     stat::GpuActivity {
-        gfx: from_sysfs("gpu_busy_percent").or(app.stat.activity.gfx),
-        umc: from_sysfs("mem_busy_percent").or(app.stat.activity.umc),
-        media: from_sysfs("vcn_busy_percent").or(app.stat.activity.media),
+        gfx: sysfs.gfx.or(backend.gfx),
+        umc: sysfs.umc.or(backend.umc),
+        media: sysfs.media.or(backend.media),
     }
 }
 
@@ -276,11 +277,11 @@ impl App {
             device_activated |= gpu.try_activate();
             if let Some(app) = gpu.app.as_mut() {
                 app.update(interval);
-                // Restore the authoritative *_busy_percent activity that
-                // libamdgpu_top mis-scales to 0% on dGPUs (e.g. the Steam
-                // Deck); see `corrected_activity`.
-                let fixed = corrected_activity(app);
-                app.stat.activity = fixed;
+                app.stat.activity = corrected_activity(
+                    app.device_info.asic_name,
+                    app.stat.activity.clone(),
+                    || stat::GpuActivity::get_from_sysfs(&app.device_path.sysfs_path),
+                );
             }
         }
         self.system_fan_rpm = self.system_fan.as_ref().and_then(SystemFan::read_rpm);
@@ -745,9 +746,12 @@ fn memory_info(is_apu: bool, vram: (u64, u64), gtt: (u64, u64)) -> MemInfo {
 mod tests {
     use std::sync::mpsc::{self, TryRecvError};
 
+    use libamdgpu_top::AMDGPU::ASIC_NAME;
+    use libamdgpu_top::stat::GpuActivity;
+
     use super::{
-        FdinfoProbe, NpuInfo, NpuTelemetry, activate_if_awake, memory_info, npu_busy, pair_by_key,
-        parse_fdinfo_probe, parse_process_rss_kb, same_npu_device,
+        FdinfoProbe, NpuInfo, NpuTelemetry, activate_if_awake, corrected_activity, memory_info,
+        npu_busy, pair_by_key, parse_fdinfo_probe, parse_process_rss_kb, same_npu_device,
         send_process_targets_after_activation,
     };
 
@@ -950,6 +954,41 @@ mod tests {
             (discrete.used_bytes, discrete.total_bytes, discrete.percent),
             (10, 100, 10.0)
         );
+    }
+
+    #[test]
+    fn activity_override_applies_only_to_van_gogh() {
+        let backend = activity(Some(0), None, Some(3));
+        let sysfs = activity(Some(100), None, Some(0));
+
+        let deck = corrected_activity(ASIC_NAME::CHIP_VANGOGH, backend.clone(), || sysfs.clone());
+        assert_eq!((deck.gfx, deck.umc, deck.media), (Some(100), None, Some(0)));
+
+        // Raven can report a constant 100% through gpu_busy_percent, and
+        // reading it may wake a sleeping dGPU, so sysfs must not be touched.
+        for asic in [ASIC_NAME::CHIP_RAVEN, ASIC_NAME::CHIP_NAVI21] {
+            let other = corrected_activity(asic, backend.clone(), || unreachable!());
+            assert_eq!(
+                (other.gfx, other.umc, other.media),
+                (Some(0), None, Some(3))
+            );
+        }
+    }
+
+    #[test]
+    fn activity_override_keeps_backend_values_without_sysfs_attributes() {
+        let backend = activity(Some(1), Some(2), Some(3));
+        let kept = corrected_activity(ASIC_NAME::CHIP_VANGOGH, backend, || {
+            activity(None, None, None)
+        });
+        assert_eq!(
+            (kept.gfx, kept.umc, kept.media),
+            (Some(1), Some(2), Some(3))
+        );
+    }
+
+    fn activity(gfx: Option<u16>, umc: Option<u16>, media: Option<u16>) -> GpuActivity {
+        GpuActivity { gfx, umc, media }
     }
 
     #[test]

@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Fix GPU utilization stuck at 0% on the Steam Deck.
 - Show NPU utilization from the APU's `gpu_metrics` table when amdxdna fdinfo
   has no busy-time counter that `libamdgpu_top` can parse, as with the in-tree
   driver. The NPU gauge read 0% while the NPU was busy. The panel names the
