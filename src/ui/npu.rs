@@ -4,7 +4,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Row, Table};
 
-use crate::app::{App, NpuFirmware, NpuTelemetry, Section};
+use crate::app::{App, NpuClient, NpuFirmware, NpuTelemetry, Section};
 use crate::gauge::{self, Kind};
 use crate::theme::{SectionBox, Theme, UtilKind};
 
@@ -126,23 +126,9 @@ pub(super) fn draw(f: &mut Frame, area: Rect, app: &App) {
         );
     }
 
-    let engine_counter = npu.is_some_and(|n| n.engine_counter);
     let rows: Vec<Row> = app
-        .active_apps()
-        .flat_map(|a| a.stat.xdna_fdinfo.proc_usage.iter())
-        .map(|pu| {
-            Row::new(vec![
-                pu.pid.to_string(),
-                pu.name.chars().take(24).collect::<String>(),
-                pu.ids_count.to_string(),
-                if pu.ids_count > 0 {
-                    format!("{}K", pu.usage.total_memory)
-                } else {
-                    "—".into()
-                },
-                process_npu_text(engine_counter, pu.usage.npu),
-            ])
-        })
+        .npu_clients()
+        .map(|client| Row::new(client_cells(&client)))
         .collect();
 
     if rows.is_empty() {
@@ -188,14 +174,18 @@ fn telemetry_label(telemetry: NpuTelemetry, fdinfo_supported: bool) -> &'static 
     }
 }
 
-/// Per-context NPU share. Without a fdinfo busy-time counter the share is
-/// unknown, even when the device-level gauge falls back to gpu_metrics.
-fn process_npu_text(engine_counter: bool, npu: i64) -> String {
-    if engine_counter {
-        npu.max(0).to_string()
-    } else {
-        "N/A".to_string()
-    }
+fn client_cells(client: &NpuClient) -> [String; 5] {
+    let known = |text: Option<String>| text.unwrap_or_else(|| "—".into());
+    [
+        client.pid.to_string(),
+        client.name.chars().take(24).collect(),
+        known(client.contexts.map(|count| count.to_string())),
+        known(client.memory_kib.map(|kib| format!("{kib}K"))),
+        // Unknown even when the gauge falls back to gpu_metrics.
+        client
+            .busy_percent
+            .map_or_else(|| "N/A".into(), |percent| percent.to_string()),
+    ]
 }
 
 /// Dim when idle, like other readings of zero.
@@ -216,26 +206,26 @@ fn firmware_spans(firmware: NpuFirmware, theme: &Theme) -> Vec<Span<'static>> {
 }
 
 pub(super) fn process_count(app: &App) -> usize {
-    app.active_apps()
-        .map(|a| a.stat.xdna_fdinfo.proc_usage.len())
-        .sum()
+    app.npu_clients().count()
 }
 
-fn context_text(count: usize) -> String {
-    format!("{count} context{}", if count == 1 { "" } else { "s" })
+fn context_text(count: Option<usize>) -> String {
+    match count {
+        Some(1) => "1 context".into(),
+        Some(count) => format!("{count} contexts"),
+        None => "— contexts".into(),
+    }
 }
 
-fn npu_ctx_count(app: &App) -> usize {
-    app.active_apps()
-        .flat_map(|a| &a.stat.xdna_fdinfo.proc_usage)
-        .map(|process| process.ids_count)
-        .sum()
+/// `None` if any client cannot be read.
+fn npu_ctx_count(app: &App) -> Option<usize> {
+    app.npu_clients().map(|client| client.contexts).sum()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{context_text, firmware_spans, process_npu_text, telemetry_label};
-    use crate::app::{NpuFirmware, NpuTelemetry};
+    use super::{client_cells, context_text, firmware_spans, telemetry_label};
+    use crate::app::{NpuClient, NpuFirmware, NpuTelemetry};
     use crate::theme::{DEFAULT_THEME, Theme};
     use crate::ui::spans::{color, text};
 
@@ -261,18 +251,27 @@ mod tests {
     }
 
     #[test]
-    fn process_npu_share_is_unknown_without_an_engine_counter() {
-        assert_eq!(process_npu_text(true, 37), "37");
-        assert_eq!(process_npu_text(true, -1), "0");
-        // Memory-only fdinfo cannot attribute NPU time to a context.
-        assert_eq!(process_npu_text(false, 0), "N/A");
+    fn unknown_client_readings_are_not_zero() {
+        let mut client = NpuClient {
+            pid: 10,
+            name: "npu-app".into(),
+            contexts: Some(1),
+            memory_kib: Some(64),
+            busy_percent: Some(37),
+        };
+        assert_eq!(client_cells(&client), ["10", "npu-app", "1", "64K", "37"]);
+        client.contexts = None;
+        client.memory_kib = None;
+        client.busy_percent = None;
+        assert_eq!(client_cells(&client), ["10", "npu-app", "—", "—", "N/A"]);
     }
 
     #[test]
     fn context_count_is_singular_for_one() {
-        assert_eq!(context_text(0), "0 contexts");
-        assert_eq!(context_text(1), "1 context");
-        assert_eq!(context_text(2), "2 contexts");
+        assert_eq!(context_text(Some(0)), "0 contexts");
+        assert_eq!(context_text(Some(1)), "1 context");
+        assert_eq!(context_text(Some(2)), "2 contexts");
+        assert_eq!(context_text(None), "— contexts");
     }
 
     #[test]

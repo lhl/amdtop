@@ -10,9 +10,10 @@ use std::time::{Duration, Instant};
 
 use libamdgpu_top::AMDGPU::{ASIC_NAME, MetricsInfo};
 use libamdgpu_top::app::{AppAmdgpuTop, AppOption};
+use libamdgpu_top::xdna::XdnaProcUsage;
 use libamdgpu_top::{DevicePath, GetNpuMetrics, stat};
 
-use crate::clients::drop_closed;
+use crate::clients;
 use crate::config::{self, CollapseState};
 use crate::cpu::{CpuSampler, SystemMem, cpu_model};
 use crate::history::History;
@@ -426,11 +427,18 @@ impl App {
             })
     }
 
-    /// Whether an NPU client has two readings, so its usage is known.
-    pub fn npu_client_measured(&self, pid: i32) -> bool {
-        self.gpus
-            .iter()
-            .any(|gpu| gpu.measured_npu_pids.contains(&pid))
+    pub fn npu_clients(&self) -> impl Iterator<Item = NpuClient> {
+        let engine_counter = self.npu_info.as_ref().is_some_and(|npu| npu.engine_counter);
+        self.gpus.iter().flat_map(move |gpu| {
+            let clients = gpu
+                .app
+                .iter()
+                .flat_map(|app| &app.stat.xdna_fdinfo.proc_usage);
+            clients.map(move |client| {
+                let measured = gpu.measured_npu_pids.contains(&client.pid);
+                NpuClient::new(client, measured, engine_counter)
+            })
+        })
     }
 
     /// The backend reads NPU fdinfo only through an active APU device.
@@ -443,7 +451,7 @@ impl App {
         for gpu in &mut self.gpus {
             device_activated |= gpu.try_activate();
             if let Some(app) = gpu.app.as_mut() {
-                drop_closed_clients(app);
+                refresh_clients(app);
                 // No client IDs means that nothing could be read.
                 let previous = (app.stat.fdinfo.proc_usage.iter())
                     .filter(|client| client.ids_count > 0)
@@ -506,21 +514,15 @@ impl App {
 
         // NPU aggregate: per-context fdinfo busy time when the driver reports
         // it, otherwise the firmware's own activity counters.
-        let npu_sum = self
-            .active_apps()
-            .flat_map(|app| &app.stat.xdna_fdinfo.proc_usage)
-            .map(|process| process.usage.npu.max(0))
-            .sum::<i64>();
+        let engine_counter =
+            self.npu_info.as_ref().is_some_and(|n| n.engine_counter) && self.npu_sampled();
+        let fdinfo = engine_counter
+            .then(|| self.npu_clients().map(|client| client.busy_percent).sum())
+            .flatten();
         let firmware = self
             .active_apps()
             .find_map(|app| app.stat.metrics.as_ref()?.get_npu_metrics());
-        let engine_counter =
-            self.npu_info.as_ref().is_some_and(|n| n.engine_counter) && self.npu_sampled();
-        let (busy, telemetry) = npu_busy(
-            engine_counter,
-            npu_sum,
-            firmware.as_ref().map(|m| m.npu_busy.as_slice()),
-        );
+        let (busy, telemetry) = npu_busy(fdinfo, firmware.as_ref().map(|m| m.npu_busy.as_slice()));
         self.npu_telemetry = telemetry;
         self.npu_firmware = firmware.map(|m| NpuFirmware::new(m.npuclk_freq, m.npu_power));
         if let Some(busy) = busy {
@@ -621,16 +623,16 @@ impl App {
     }
 }
 
-fn drop_closed_clients(app: &AppAmdgpuTop) {
+fn refresh_clients(app: &AppAmdgpuTop) {
     let proc = Path::new("/proc");
     if let Ok(mut index) = app.stat.arc_proc_index.lock() {
         let device = &app.device_path;
-        drop_closed(proc, &mut index, &[&device.render, &device.card]);
+        clients::refresh(proc, &mut index, &[&device.render, &device.card]);
     }
     if let Some(device) = &app.xdna_device_path
         && let Ok(mut index) = app.stat.arc_xdna_proc_index.lock()
     {
-        drop_closed(proc, &mut index, &[&device.accel]);
+        clients::refresh(proc, &mut index, &[&device.accel]);
     }
 }
 
@@ -935,15 +937,36 @@ fn parse_fdinfo_probe(fdinfo: &str) -> FdinfoProbe {
 
 /// Device-level NPU busy percent and its source.
 ///
-/// fdinfo engine time wins when the driver reports it. Otherwise the busiest
+/// One process's use of the NPU. `None` when its fdinfo cannot be read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NpuClient {
+    pub pid: i32,
+    pub name: String,
+    pub contexts: Option<usize>,
+    pub memory_kib: Option<u64>,
+    /// Also `None` without an engine counter or a second reading.
+    pub busy_percent: Option<i64>,
+}
+
+impl NpuClient {
+    fn new(usage: &XdnaProcUsage, measured: bool, engine_counter: bool) -> Self {
+        let readable = usage.ids_count > 0;
+        Self {
+            pid: usage.pid,
+            name: usage.name.clone(),
+            contexts: readable.then_some(usage.ids_count),
+            memory_kib: readable.then_some(usage.usage.total_memory),
+            busy_percent: (readable && measured && engine_counter)
+                .then_some(usage.usage.npu.max(0)),
+        }
+    }
+}
+
+/// fdinfo engine time wins when it is known for every client. Otherwise the busiest
 /// valid `gpu_metrics` IPU column is used (`u16::MAX` marks an unsupported
 /// column). With neither, utilization is unknown rather than 0%.
-fn npu_busy(
-    engine_counter: bool,
-    fdinfo_sum: i64,
-    firmware_columns: Option<&[u16]>,
-) -> (Option<u64>, NpuTelemetry) {
-    if engine_counter {
+fn npu_busy(fdinfo: Option<i64>, firmware_columns: Option<&[u16]>) -> (Option<u64>, NpuTelemetry) {
+    if let Some(fdinfo_sum) = fdinfo {
         return (Some(fdinfo_sum.clamp(0, 100) as u64), NpuTelemetry::Fdinfo);
     }
     match firmware_columns.and_then(|columns| columns.iter().copied().filter(|&b| b <= 100).max()) {
@@ -1058,9 +1081,10 @@ mod tests {
     use libamdgpu_top::stat::GpuActivity;
 
     use super::{
-        App, CollapseState, Column, FdinfoProbe, GpuMemory, NpuFirmware, NpuInfo, NpuTelemetry,
-        activate_if_awake, can_open, corrected_activity, list_devices, npu_busy, pair_by_key,
-        parse_fdinfo_probe, same_npu_device, send_process_targets_after_activation,
+        App, CollapseState, Column, FdinfoProbe, GpuMemory, NpuClient, NpuFirmware, NpuInfo,
+        NpuTelemetry, XdnaProcUsage, activate_if_awake, can_open, corrected_activity, list_devices,
+        npu_busy, pair_by_key, parse_fdinfo_probe, same_npu_device,
+        send_process_targets_after_activation,
     };
 
     #[test]
@@ -1181,37 +1205,58 @@ mod tests {
     #[test]
     fn npu_busy_prefers_fdinfo_engine_time_when_the_driver_reports_it() {
         assert_eq!(
-            npu_busy(true, 42, Some(&[90, 90])),
+            npu_busy(Some(42), Some(&[90, 90])),
             (Some(42), NpuTelemetry::Fdinfo)
         );
-        assert_eq!(npu_busy(true, 250, None), (Some(100), NpuTelemetry::Fdinfo));
+        assert_eq!(npu_busy(Some(250), None), (Some(100), NpuTelemetry::Fdinfo));
     }
 
     #[test]
     fn npu_busy_falls_back_to_firmware_metrics_without_an_engine_counter() {
         // The busiest column is the device-level utilization.
         assert_eq!(
-            npu_busy(false, 0, Some(&[80, 99, 75, 0])),
+            npu_busy(None, Some(&[80, 99, 75, 0])),
             (Some(99), NpuTelemetry::Firmware)
         );
         // 0xFFFF marks an unsupported column in gpu_metrics.
         assert_eq!(
-            npu_busy(false, 0, Some(&[u16::MAX, 12])),
+            npu_busy(None, Some(&[u16::MAX, 12])),
             (Some(12), NpuTelemetry::Firmware)
         );
     }
 
     #[test]
+    fn unreadable_npu_clients_are_unknown() {
+        let mut usage = XdnaProcUsage {
+            pid: 10,
+            ids_count: 2,
+            ..XdnaProcUsage::default()
+        };
+        usage.usage.total_memory = 64;
+        usage.usage.npu = 40;
+        let read = |usage: &XdnaProcUsage, measured, engine_counter| {
+            let client = NpuClient::new(usage, measured, engine_counter);
+            (client.contexts, client.memory_kib, client.busy_percent)
+        };
+        assert_eq!(read(&usage, true, true), (Some(2), Some(64), Some(40)));
+        assert_eq!(read(&usage, false, true), (Some(2), Some(64), None));
+        assert_eq!(read(&usage, true, false), (Some(2), Some(64), None));
+        // Nothing was read, so the backend's zeros mean nothing.
+        let unreadable = XdnaProcUsage {
+            pid: 10,
+            ..XdnaProcUsage::default()
+        };
+        assert_eq!(read(&unreadable, true, true), (None, None, None));
+    }
+
+    #[test]
     fn npu_busy_is_unavailable_without_any_telemetry() {
-        assert_eq!(npu_busy(false, 0, None), (None, NpuTelemetry::Unavailable));
+        assert_eq!(npu_busy(None, None), (None, NpuTelemetry::Unavailable));
         assert_eq!(
-            npu_busy(false, 0, Some(&[u16::MAX; 8])),
+            npu_busy(None, Some(&[u16::MAX; 8])),
             (None, NpuTelemetry::Unavailable)
         );
-        assert_eq!(
-            npu_busy(false, 0, Some(&[])),
-            (None, NpuTelemetry::Unavailable)
-        );
+        assert_eq!(npu_busy(None, Some(&[])), (None, NpuTelemetry::Unavailable));
     }
 
     #[test]

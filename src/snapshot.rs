@@ -132,7 +132,7 @@ struct Npu {
 struct NpuClient {
     pid: i32,
     name: String,
-    contexts: usize,
+    contexts: Option<usize>,
     memory_bytes: Option<u64>,
     utilization_percent: Option<i64>,
 }
@@ -370,20 +370,13 @@ impl Npu {
                 if !info.fdinfo_supported || !app.npu_sampled() {
                     return None;
                 }
-                let clients = app
-                    .active_apps()
-                    .flat_map(|app| &app.stat.xdna_fdinfo.proc_usage)
-                    .map(|client| NpuClient {
-                        pid: client.pid,
-                        name: client.name.clone(),
-                        contexts: client.ids_count,
-                        memory_bytes: (client.ids_count > 0)
-                            .then(|| kib(client.usage.total_memory)),
-                        utilization_percent: (info.engine_counter
-                            && client.ids_count > 0
-                            && app.npu_client_measured(client.pid))
-                        .then_some(client.usage.npu.max(0)),
-                    });
+                let clients = app.npu_clients().map(|client| NpuClient {
+                    pid: client.pid,
+                    name: client.name,
+                    contexts: client.contexts,
+                    memory_bytes: client.memory_kib.map(kib),
+                    utilization_percent: client.busy_percent,
+                });
                 Some(clients.collect())
             }),
         })
@@ -733,7 +726,7 @@ mod tests {
                 clients: Some(Some(vec![NpuClient {
                     pid: 5,
                     name: "npu-app".into(),
-                    contexts: 2,
+                    contexts: Some(2),
                     memory_bytes: Some(4096),
                     utilization_percent: None,
                 }])),
