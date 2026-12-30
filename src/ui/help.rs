@@ -14,6 +14,8 @@ const KEYS: &[(&str, &str)] = &[
     ("Up / Down, k / j", "scroll processes"),
     ("PgUp / PgDn", "scroll processes by page"),
     ("Home / End", "first / last process"),
+    ("s / S", "next / previous sort column"),
+    ("d", "reverse sort"),
     ("t / T", "next / previous theme"),
     ("b / B", "next / previous block style"),
     ("g", "toggle theme / terminal background"),

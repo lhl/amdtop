@@ -285,8 +285,6 @@ impl App {
         crate::gauge::block_style(self.block_style).name
     }
 
-    /// Cycle the process-table sort column. Lands on the Processes section so
-    /// the change is visible even when another section is focused.
     pub fn cycle_sort_key(&mut self, forward: bool) -> std::io::Result<()> {
         let len = PROCESS_COLUMNS.len();
         self.process_sort_key = if forward {
@@ -294,15 +292,16 @@ impl App {
         } else {
             (self.process_sort_key + len - 1) % len
         };
-        self.section = Section::Processes;
+        self.process_sort_desc = sorts_descending(self.process_sort_key);
+        self.process_scroll.home();
         self.collapse.process_sort_key = self.process_sort_key;
+        self.collapse.process_sort_desc = self.process_sort_desc;
         self.save_state()
     }
 
-    /// Toggle the process-table sort direction (ascending/descending).
     pub fn toggle_sort_dir(&mut self) -> std::io::Result<()> {
         self.process_sort_desc = !self.process_sort_desc;
-        self.section = Section::Processes;
+        self.process_scroll.home();
         self.collapse.process_sort_desc = self.process_sort_desc;
         self.save_state()
     }
@@ -444,6 +443,11 @@ impl App {
             Section::Processes => self.collapse.processes,
         }
     }
+}
+
+/// Usage columns start with the highest value first; PID and NAME ascend.
+fn sorts_descending(key: usize) -> bool {
+    key > 2
 }
 
 fn discover_devices() -> DiscoveredDevices {
@@ -833,10 +837,18 @@ mod tests {
     use libamdgpu_top::stat::GpuActivity;
 
     use super::{
-        FdinfoProbe, GpuMemory, NpuInfo, NpuTelemetry, activate_if_awake, corrected_activity,
-        npu_busy, pair_by_key, parse_fdinfo_probe, parse_process_rss_kb, same_npu_device,
-        send_process_targets_after_activation,
+        FdinfoProbe, GpuMemory, NpuInfo, NpuTelemetry, PROCESS_COLUMNS, activate_if_awake,
+        corrected_activity, npu_busy, pair_by_key, parse_fdinfo_probe, parse_process_rss_kb,
+        same_npu_device, send_process_targets_after_activation, sorts_descending,
     };
+
+    #[test]
+    fn usage_columns_sort_highest_first() {
+        for (key, column) in PROCESS_COLUMNS.iter().enumerate() {
+            let ascending = ["GPU", "PID", "NAME"].contains(column);
+            assert_eq!(sorts_descending(key), !ascending, "{column}");
+        }
+    }
 
     #[test]
     fn fdinfo_probe_detects_driver_and_engine_counter_separately() {

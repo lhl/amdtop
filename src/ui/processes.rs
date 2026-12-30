@@ -126,37 +126,24 @@ fn collect_process_rows(app: &App) -> Vec<ProcessRow> {
         .collect()
 }
 
-/// Sort rows by sort key 1..=9. Key 0 (native GPU order) and unknown keys
-/// keep the existing order. Ties always fall back to ascending PID, so the
-/// table does not jitter every tick when equal values reshuffle.
+/// Key 0 keeps the native order. Ties sort by PID so rows do not jump around.
 fn sort_process_rows(rows: &mut [ProcessRow], key: usize, desc: bool) {
-    if key == 0 {
-        return;
-    }
     rows.sort_by(|a, b| {
-        let primary = match (sort_value(a, key), sort_value(b, key)) {
-            (Some(av), Some(bv)) => av.cmp(&bv),
-            _ => Ordering::Equal,
+        let order = match key {
+            1 => a.pid.cmp(&b.pid),
+            2 => a.name.cmp(&b.name),
+            3 => a.rss_kb.unwrap_or(0).cmp(&b.rss_kb.unwrap_or(0)),
+            4 => a.vram_kib.cmp(&b.vram_kib),
+            5 => a.gtt_kib.cmp(&b.gtt_kib),
+            6 => a.gfx.cmp(&b.gfx),
+            7 => a.compute.cmp(&b.compute),
+            8 => a.dma.cmp(&b.dma),
+            9 => a.cpu.cmp(&b.cpu),
+            _ => return Ordering::Equal,
         };
-        let primary = if desc { primary.reverse() } else { primary };
-        primary.then(a.pid.cmp(&b.pid))
+        let order = if desc { order.reverse() } else { order };
+        order.then(a.pid.cmp(&b.pid))
     });
-}
-
-/// The column value selected by `key`, or `None` for key 0.
-fn sort_value(row: &ProcessRow, key: usize) -> Option<SortValue> {
-    match key {
-        1 => Some(SortValue::Num(row.pid as i128)),
-        2 => Some(SortValue::Text(row.name.clone())),
-        3 => Some(SortValue::Num(row.rss_kb.unwrap_or(0) as i128)),
-        4 => Some(SortValue::Num(row.vram_kib as i128)),
-        5 => Some(SortValue::Num(row.gtt_kib as i128)),
-        6 => Some(SortValue::Num(row.gfx as i128)),
-        7 => Some(SortValue::Num(row.compute as i128)),
-        8 => Some(SortValue::Num(row.dma as i128)),
-        9 => Some(SortValue::Num(row.cpu as i128)),
-        _ => None,
-    }
 }
 
 /// The header labels, with a direction arrow appended to the active sort
@@ -173,31 +160,6 @@ fn header_cells(sort_key: usize, desc: bool) -> Vec<String> {
             }
         })
         .collect()
-}
-
-/// A comparable sort value. Each column is homogeneous (all numeric or all
-/// text), but `Ord` must be total.
-#[derive(PartialEq, Eq)]
-enum SortValue {
-    Num(i128),
-    Text(String),
-}
-
-impl PartialOrd for SortValue {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for SortValue {
-    fn cmp(&self, other: &Self) -> Ordering {
-        match (self, other) {
-            (Self::Num(a), Self::Num(b)) => a.cmp(b),
-            (Self::Text(a), Self::Text(b)) => a.cmp(b),
-            (Self::Num(_), Self::Text(_)) => Ordering::Less,
-            (Self::Text(_), Self::Num(_)) => Ordering::Greater,
-        }
-    }
 }
 
 fn process_title(first: usize, page: usize, total: usize) -> String {

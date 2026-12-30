@@ -9,10 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Sort the process table by any column: `s`/`S` cycles the sort column and
-  `d` toggles its direction. The default is the native device order, the
-  active column is marked with `▲`/`▼` in the header, and the choice
-  persists in `state.json`.
+- Sort the process table with `s`/`S` and reverse the order with `d`.
 - Scroll the process table with the arrow, page, and `j`/`k` keys.
 - Show all keybindings with `?`.
 - Toggle between the theme and terminal background with `g`.
