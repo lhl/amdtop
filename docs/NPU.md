@@ -11,10 +11,8 @@
 
 ## Quick answer
 
-On APUs, the device-level NPU gauge falls back to the amdgpu `gpu_metrics`
-table and works with the in-tree driver (see
-[Current compatibility caveat](#current-compatibility-caveat)). To show live
-per-context NPU utilization, `amdtop` needs all of the following:
+To show live per-context NPU utilization, `amdtop` needs all of the following
+(device utilization alone can also come from [`gpu_metrics`](#current-compatibility-caveat)):
 
 1. An AMD XDNA device bound to `amdxdna`, normally visible as
    `/dev/accel/accel0`.
@@ -60,7 +58,7 @@ For XDNA, this means:
 - the reported percentage is **busy time**, not percentage of peak TOPS,
   frequency, tile occupancy, model efficiency, or memory bandwidth;
 - `amdtop` aggregates active XDNA clients and clamps the displayed total to
-  100%; and
+  100%, or uses `gpu_metrics` when there is no usable counter; and
 - a short workload may finish before the next sampling interval, so a repeated
   validation test is easier to observe.
 
@@ -199,12 +197,10 @@ parser to accept the valid engine name exported by the upstream/staging driver
 is the shortest path to testing the released parser, while the staging driver
 is the better path for testing the future stack.
 
-When fdinfo has no engine counter that `libamdgpu_top` parses, `amdtop` takes
-the device-level NPU gauge from the APU's `gpu_metrics` table instead: the
-busiest of the `average_ipu_activity` columns, plus NPU clock and power. The
-NPU panel names the source (`fdinfo telemetry` or `firmware gpu_metrics`).
-Per-context NPU% needs the fdinfo counter, so it shows `N/A` without one.
-Trust the direct `drm-engine-*` check above when diagnosing per-context
+Without a recognized engine counter, `amdtop` uses the busiest
+`average_ipu_activity` column in the APU's `gpu_metrics` table for the device
+gauge and shows `N/A` for per-context NPU%. The NPU panel names the source in
+use. Trust the direct `drm-engine-*` check above when diagnosing per-context
 telemetry.
 
 ## Recommended installation strategy
@@ -619,7 +615,7 @@ The engine value should increase between reads. `/proc` mount options such as
 same user or with appropriate privileges.
 
 Finally, run `amdtop`. A compatible parser should show the `xrt-smi` context and
-non-zero utilization.
+non-zero per-context utilization.
 
 ## Arch/AUR status as of 2026-07-23
 
@@ -668,7 +664,7 @@ general fdinfo-utilization solution.
 
 ## Troubleshooting
 
-### NPU appears, but utilization is `N/A` or always 0%
+### NPU appears, but per-context utilization is `N/A` or always 0%
 
 1. Run the direct fdinfo probe.
 2. Require a `drm-engine-*` line, not merely `drm-driver`.

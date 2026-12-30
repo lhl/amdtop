@@ -24,12 +24,11 @@ layout.
 - **CPU section, btop-style**: per-core grid with braille history mini-graphs,
   package temp/power, load average, plus system MEM/SWP
 - **Multi-GPU**: one band per device, labeled by index + PCI bus-id
-- **APU-aware memory**: separate `VRAM` and `GTT` (shared system RAM) gauges on
-  APUs with more than 1 GiB of dedicated VRAM; otherwise one `MEM` gauge showing
-  VRAM plus GTT on APUs, or VRAM on discrete cards
+- **APU-aware memory**: includes the GTT (unified system RAM) pool on APUs, with
+  separate gauges for large VRAM carve-outs ([details](docs/MEMORY.md))
 - **Adaptive memory-bandwidth telemetry**: shows memory-controller utilization
   where available alongside SoC DRAM read/write throughput on supported APUs
-- **XDNA NPU**: presence detection on `/sys/class/accel`; device utilization, clock, and power from the APU's `gpu_metrics` table; per-context utilization when the `amdxdna` driver exposes DRM fdinfo busy time
+- **XDNA NPU**: presence detection on `/sys/class/accel`; utilization from `gpu_metrics` or DRM fdinfo; per-context table when the `amdxdna` driver exposes DRM fdinfo telemetry
 - **Process table**: per-process resident system memory (`MEM`), VRAM/GTT,
   and engine usage
 - **41 native bundled themes**: available without btop or external data files;
@@ -77,12 +76,12 @@ Distro packages for the `libdrm` build headers:
 ### NPU telemetry requirements
 
 `amdtop` detects AMD XDNA/Ryzen AI NPUs through the Linux accel class
-(`/sys/class/accel` and `/dev/accel/accel*`). On APUs, device-level NPU
-utilization, clock, and power come from the amdgpu `gpu_metrics` table, so they
-work with the in-tree `amdxdna` driver.
+(`/sys/class/accel` and `/dev/accel/accel*`). Device detection is enough to show
+identity and firmware information. Device utilization falls back to the APU's
+`gpu_metrics` table when the driver has no usable busy-time counter.
 
-Per-context utilization requires a cumulative `drm-engine-*` busy-time counter
-from the loaded `amdxdna` kernel module. A `drm-driver` line
+Per-context utilization requires a cumulative `drm-engine-*`
+busy-time counter from the loaded `amdxdna` kernel module. A `drm-driver` line
 or an installed DKMS package alone is not sufficient. XDNA driver trees also
 currently emit more than one engine-key name, and released telemetry parsers do
 not recognize all of them.
@@ -121,10 +120,11 @@ system-wide numbering. Use the displayed PCI BDF as the authoritative mapping.
 | `Space` / `Enter` | collapse / expand the focused section |
 | `t` / `T` | next / previous theme |
 | `b` / `B` | next / previous gauge block style |
-| `g` | toggle the theme background (off shows the terminal's own) |
+| `g` | toggle theme / terminal background |
+| `r` | rediscover devices |
 
 Section collapse state, the selected theme, the gauge block style, and the
-background setting all persist across runs.
+background toggle all persist across runs.
 
 ## Configuration
 
@@ -167,24 +167,6 @@ User themes are loaded from `$XDG_CONFIG_HOME/amdtop/themes/` and
 `/usr/local/share/amdtop/themes/` or `/usr/share/amdtop/themes/`. A native file
 with the same name as a bundled theme overrides it. See
 [the native theme format](docs/THEMES.md) for the complete schema and examples.
-
-### Transparent background
-
-Press `g` to keep the terminal's own background, including any transparency,
-with any theme. The footer bar keeps its theme color. The setting persists
-across runs.
-
-A theme can also do this itself. The bundled `adapta`, `flat-remix`, and
-`matcha-dark-sea` themes use the terminal background, and so can a custom theme
-such as `~/.config/amdtop/themes/transparent.toml`, which otherwise inherits the
-Tokyo Night defaults:
-
-```toml
-schema = 1
-
-[ui]
-background = "default"
-```
 
 ## Credits
 

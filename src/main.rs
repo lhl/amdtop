@@ -241,7 +241,7 @@ mod tests {
     }
 
     #[test]
-    fn plain_r_is_the_hidden_device_refresh_key() {
+    fn plain_r_is_the_device_refresh_key() {
         assert!(is_device_refresh_key(&KeyEvent::new(
             KeyCode::Char('r'),
             KeyModifiers::NONE
