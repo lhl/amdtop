@@ -14,7 +14,7 @@ use crate::theme::{SectionBox, Theme, UtilKind};
 
 use crate::units::fmt_bytes;
 
-use super::{render_bar, section_block, stack};
+use super::{label, render_bar, section_block, stack, temperature, value};
 
 const GPU_VALUE_WIDTH: usize = 15;
 
@@ -116,67 +116,55 @@ pub(super) fn draw(f: &mut Frame, area: Rect, app: &App) {
             .as_ref()
             .and_then(|sensors| sensors.max_dpm_link)
             .map(|link| (link.r#gen, link.width));
-        let mut device_line = vec![Span::styled(
-            format!(" {} ", gpu.device_path.pci),
-            Style::default().fg(app.theme.graph_text()),
-        )];
-        device_line.push(Span::styled(
-            if a.device_info.is_apu { "APU" } else { "dGPU" },
-            Style::default().fg(app.theme.proc_misc()),
-        ));
+        let kind = if a.device_info.is_apu { "APU" } else { "dGPU" };
+        let mut device = format!(" {kind}");
         if let Some(link) = pcie_link_text(max_pcie_link) {
-            device_line.push(Span::styled(
-                format!(" {link}"),
-                Style::default().fg(app.theme.graph_text()),
-            ));
+            device.push_str(&format!(" {link}"));
         }
-        f.render_widget(Paragraph::new(Line::from(device_line)), left[1]);
-        // line 2: power + edge temperature + memory temperature
-        let thermal_spans = gpu_thermal_metrics(a)
-            .into_iter()
-            .enumerate()
-            .map(|(index, metric)| {
-                let prefix = if index == 0 { " " } else { "  " };
-                match metric {
-                    ThermalMetric::Power(text) => Span::styled(
-                        format!("{prefix}{text}"),
-                        Style::default().fg(app.theme.power()),
-                    ),
-                    ThermalMetric::Temperature(text) => Span::styled(
-                        format!("{prefix}{text}"),
-                        Style::default().fg(app.theme.temp().sample(0.5)),
-                    ),
-                }
-            })
-            .collect::<Vec<_>>();
-        f.render_widget(Paragraph::new(Line::from(thermal_spans)), left[2]);
-        // line 3: clocks + fan
-        let (sclk_s, mclk_s, fan_s) = gpu_clocks_fan(a);
         f.render_widget(
             Paragraph::new(Line::from(vec![
-                Span::styled(
-                    format!(" {sclk_s} "),
-                    Style::default().fg(app.theme.clock()),
+                label(" ", &app.theme),
+                value(
+                    Some(gpu.device_path.pci.to_string()),
+                    app.theme.main_fg(),
+                    &app.theme,
                 ),
-                Span::styled(
-                    format!(" {mclk_s} "),
-                    Style::default().fg(app.theme.clock()),
-                ),
-                Span::styled(fan_s, Style::default().fg(app.theme.fan())),
+                label(&device, &app.theme),
             ])),
-            left[3],
+            left[1],
         );
+
+        // line 2: power + edge temperature + memory temperature
+        let sensors = a.stat.sensors.as_ref();
+        let thermal = thermal_metrics(
+            sensors
+                .and_then(|sensors| sensors.any_hwmon_power())
+                .map(|power| power.value),
+            sensors
+                .and_then(|sensors| sensors.power_cap.as_ref())
+                .and_then(|cap| effective_power_cap(cap.current, cap.default)),
+            sensors
+                .and_then(|sensors| sensors.edge_temp.as_ref())
+                .map(|temperature| temperature.current),
+            sensors
+                .and_then(|sensors| sensors.memory_temp.as_ref())
+                .map(|temperature| temperature.current),
+            &app.theme,
+        );
+        f.render_widget(Paragraph::new(Line::from(thermal)), left[2]);
+        // line 3: clocks + fan
+        let clocks = clocks_fan(
+            sensors.and_then(|sensors| sensors.sclk),
+            sensors.and_then(|sensors| sensors.mclk),
+            sensors.and_then(|sensors| sensors.fan_rpm),
+            a.device_info.is_apu,
+            &app.theme,
+        );
+        f.render_widget(Paragraph::new(Line::from(clocks)), left[3]);
         // line 4: memory-controller utilization and/or SoC DRAM throughput
-        let bandwidth = gpu_memory_bandwidth(a);
-        if !bandwidth.is_empty() {
-            f.render_widget(
-                Paragraph::new(Line::from(Span::styled(
-                    format!(" {bandwidth}"),
-                    Style::default().fg(app.theme.bandwidth()),
-                ))),
-                left[4],
-            );
-        }
+        let (reads, writes) = dram_bandwidth(a);
+        let bandwidth = memory_bandwidth(a.stat.activity.umc, reads, writes, &app.theme);
+        f.render_widget(Paragraph::new(Line::from(bandwidth)), left[4]);
 
         UsagePanel {
             gfx: a.stat.activity.gfx.map(f64::from),
@@ -220,14 +208,14 @@ impl UsagePanel<'_> {
             gpu_bar,
         );
         let memory_bar = |pool: MemPool| {
-            let label = format!("{:<label_width$}", pool.label);
+            let name = format!("{:<label_width$}", pool.label);
             let value = format!(
                 "{} / {}",
                 fmt_bytes(pool.used_bytes),
                 fmt_bytes(pool.total_bytes)
             );
             Paragraph::new(gauge::bar(
-                gauge::Bar::new(&label, Some(pool.percent), width, Kind::Mem)
+                gauge::Bar::new(&name, Some(pool.percent), width, Kind::Mem)
                     .with_value(&value, GPU_VALUE_WIDTH),
                 theme,
                 style,
@@ -258,17 +246,11 @@ impl UsagePanel<'_> {
 
         let [gpu_label, mem_label] = halves.spacing(2).areas(labels);
         f.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                "GPU util",
-                Style::default().fg(theme.gpu().sample(0.6)),
-            ))),
+            Paragraph::new(Line::from(label("GPU util", theme))),
             gpu_label,
         );
         f.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                memory_graph_label(&self.memory),
-                Style::default().fg(theme.used().sample(0.6)),
-            ))),
+            Paragraph::new(Line::from(label(&memory_graph_label(&self.memory), theme))),
             mem_label,
         );
     }
@@ -316,9 +298,9 @@ fn draw_unavailable_gpu(
         left[0],
     );
     f.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            format!(" {}", gpu.device_path.pci),
-            Style::default().fg(app.theme.graph_text()),
+        Paragraph::new(Line::from(label(
+            &format!(" {}", gpu.device_path.pci),
+            &app.theme,
         ))),
         left[1],
     );
@@ -371,117 +353,84 @@ fn unavailable_detail(is_sleeping: bool) -> &'static str {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum ThermalMetric {
-    Power(String),
-    Temperature(String),
-}
-
-fn gpu_thermal_metrics(a: &libamdgpu_top::app::AppAmdgpuTop) -> Vec<ThermalMetric> {
-    let Some(sensors) = a.stat.sensors.as_ref() else {
-        return Vec::new();
-    };
-
-    thermal_metrics(
-        sensors.any_hwmon_power().map(|power| power.value),
-        sensors
-            .power_cap
-            .as_ref()
-            .and_then(|cap| effective_power_cap(cap.current, cap.default)),
-        sensors
-            .edge_temp
-            .as_ref()
-            .map(|temperature| temperature.current),
-        sensors
-            .memory_temp
-            .as_ref()
-            .map(|temperature| temperature.current),
-    )
-}
-
 fn thermal_metrics(
     power_watts: Option<u32>,
     cap_watts: Option<u32>,
-    gpu_temperature: Option<i64>,
-    memory_temperature: Option<i64>,
-) -> Vec<ThermalMetric> {
-    let mut metrics = Vec::with_capacity(3);
-    if let Some(power_watts) = power_watts {
-        metrics.push(ThermalMetric::Power(power_text(
-            Some(power_watts),
-            cap_watts,
-        )));
+    gpu_celsius: Option<i64>,
+    memory_celsius: Option<i64>,
+    theme: &Theme,
+) -> Vec<Span<'static>> {
+    let mut spans = Vec::new();
+    if let Some(power) = power_watts {
+        let text = cap_watts.map_or_else(|| format!("{power}W"), |cap| format!("{power}/{cap}W"));
+        spans.push(label(" ", theme));
+        spans.push(value(Some(text), theme.power(), theme));
     }
-    if let Some(temperature) = gpu_temperature {
-        metrics.push(ThermalMetric::Temperature(format!("GPU {temperature}°C")));
+    for (name, celsius) in [("GPU ", gpu_celsius), ("MEM ", memory_celsius)] {
+        if celsius.is_some() {
+            let gap = if spans.is_empty() { " " } else { "  " };
+            spans.push(label(&format!("{gap}{name}"), theme));
+            spans.push(temperature(celsius, theme));
+        }
     }
-    if let Some(temperature) = memory_temperature {
-        metrics.push(ThermalMetric::Temperature(format!("MEM {temperature}°C")));
-    }
-    metrics
-}
-
-fn power_text(average_watts: Option<u32>, cap_watts: Option<u32>) -> String {
-    match (average_watts, cap_watts) {
-        (Some(average), Some(cap)) => format!("{average}/{cap}W"),
-        (Some(average), None) => format!("{average}W"),
-        _ => "  -".into(),
-    }
-}
-
-fn gpu_clocks_fan(a: &libamdgpu_top::app::AppAmdgpuTop) -> (String, String, String) {
-    let Some(s) = a.stat.sensors.as_ref() else {
-        return (
-            "sclk -".into(),
-            "mclk -".into(),
-            fan_text(None, a.device_info.is_apu),
-        );
-    };
-    let sclk = s
-        .sclk
-        .map_or("sclk -".into(), |value| format!("sclk {value}M"));
-    let mclk = s
-        .mclk
-        .map_or("mclk -".into(), |value| format!("mclk {value}M"));
-    let fan = fan_text(s.fan_rpm, a.device_info.is_apu);
-    (sclk, mclk, fan)
+    spans
 }
 
 /// APUs have no fan of their own; the CPU section shows the system fan.
-fn fan_text(rpm: Option<u32>, is_apu: bool) -> String {
-    match rpm {
-        Some(rpm) => format!("fan {rpm}r"),
-        None if is_apu => String::new(),
-        None => "fan -".into(),
+fn clocks_fan(
+    sclk: Option<u32>,
+    mclk: Option<u32>,
+    fan_rpm: Option<u32>,
+    is_apu: bool,
+    theme: &Theme,
+) -> Vec<Span<'static>> {
+    let clock = |mhz: Option<u32>| mhz.map(|mhz| format!("{mhz}M"));
+    let mut spans = vec![
+        label(" sclk ", theme),
+        value(clock(sclk), theme.clock(), theme),
+        label("  mclk ", theme),
+        value(clock(mclk), theme.main_fg(), theme),
+    ];
+    if fan_rpm.is_some() || !is_apu {
+        spans.push(label("  fan ", theme));
+        spans.push(value(
+            fan_rpm.map(|rpm| format!("{rpm}r")),
+            theme.fan(),
+            theme,
+        ));
     }
+    spans
 }
 
-fn gpu_memory_bandwidth(a: &libamdgpu_top::app::AppAmdgpuTop) -> String {
-    let (reads, writes) = dram_bandwidth(a);
-    memory_bandwidth_text(a.stat.activity.umc, reads, writes)
-}
-
-fn memory_bandwidth_text(
+fn memory_bandwidth(
     umc_percent: Option<u16>,
     dram_reads_mb_s: Option<u16>,
     dram_writes_mb_s: Option<u16>,
-) -> String {
-    let utilization = supported_metric(umc_percent).map(|percent| format!("MBW {percent}%"));
-
+    theme: &Theme,
+) -> Vec<Span<'static>> {
+    let mut spans = Vec::new();
+    if let Some(percent) = supported_metric(umc_percent) {
+        spans.push(label(" MBW ", theme));
+        spans.push(value(Some(format!("{percent}%")), theme.bandwidth(), theme));
+    }
     let reads = supported_metric(dram_reads_mb_s);
     let writes = supported_metric(dram_writes_mb_s);
-    let throughput = (reads.is_some() || writes.is_some()).then(|| {
-        let reads = reads.map_or("-".into(), fmt_bandwidth_rate);
-        let writes = writes.map_or("-".into(), fmt_bandwidth_rate);
-        format!("DRAM R{reads} W{writes}")
-    });
-
-    match (utilization, throughput) {
-        (Some(utilization), Some(throughput)) => format!("{utilization} | {throughput}"),
-        (Some(utilization), None) => utilization,
-        (None, Some(throughput)) => throughput,
-        (None, None) => String::new(),
+    if reads.is_some() || writes.is_some() {
+        let gap = if spans.is_empty() { " " } else { "  " };
+        spans.push(label(&format!("{gap}DRAM R "), theme));
+        spans.push(value(
+            reads.map(fmt_bandwidth_rate),
+            theme.bandwidth(),
+            theme,
+        ));
+        spans.push(label(" W ", theme));
+        spans.push(value(
+            writes.map(fmt_bandwidth_rate),
+            theme.bandwidth(),
+            theme,
+        ));
     }
+    spans
 }
 
 fn fmt_bandwidth_rate(mb_per_second: u16) -> String {
@@ -521,16 +470,27 @@ mod tests {
     use crate::theme::{DEFAULT_THEME, Theme};
 
     use super::{
-        ThermalMetric, UsagePanel, effective_power_cap, fan_text, fmt_bandwidth_rate, fmt_bytes,
-        memory_bandwidth_text, pcie_link_text, power_text, short_name, thermal_metrics,
-        unavailable_detail, unavailable_status,
+        UsagePanel, clocks_fan, effective_power_cap, fmt_bandwidth_rate, fmt_bytes,
+        memory_bandwidth, pcie_link_text, short_name, thermal_metrics, unavailable_detail,
+        unavailable_status,
     };
+    use crate::ui::spans::{color, text};
 
     #[test]
     fn only_discrete_gpus_show_a_missing_fan() {
-        assert_eq!(fan_text(Some(1200), false), "fan 1200r");
-        assert_eq!(fan_text(None, false), "fan -");
-        assert_eq!(fan_text(None, true), "");
+        let theme = Theme::load(DEFAULT_THEME);
+        let clocks = |fan, is_apu| text(&clocks_fan(Some(2482), Some(1000), fan, is_apu, &theme));
+        // The left column is 38 wide.
+        assert_eq!(
+            clocks(Some(1200), false),
+            " sclk 2482M  mclk 1000M  fan 1200r"
+        );
+        assert_eq!(clocks(None, false), " sclk 2482M  mclk 1000M  fan —");
+        assert_eq!(clocks(None, true), " sclk 2482M  mclk 1000M");
+        assert_eq!(
+            text(&clocks_fan(None, None, None, true, &theme)),
+            " sclk —  mclk —"
+        );
     }
 
     #[test]
@@ -624,56 +584,51 @@ mod tests {
     }
 
     #[test]
-    fn bandwidth_combines_memory_utilization_and_dram_throughput() {
+    fn bandwidth_shows_only_supported_metrics() {
+        let theme = Theme::load(DEFAULT_THEME);
+        let bandwidth = |umc, reads, writes| text(&memory_bandwidth(umc, reads, writes, &theme));
+        let both = bandwidth(Some(42), Some(65_000), Some(65_000));
+        assert_eq!(both, " MBW 42%  DRAM R 65.0G/s W 65.0G/s");
+        assert!(both.len() <= 38);
+        assert_eq!(bandwidth(Some(42), None, None), " MBW 42%");
         assert_eq!(
-            memory_bandwidth_text(Some(42), Some(10_860), Some(5_257)),
-            "MBW 42% | DRAM R10.9G/s W5.3G/s"
+            bandwidth(None, Some(10_860), Some(5_257)),
+            " DRAM R 10.9G/s W 5.3G/s"
         );
-        assert_eq!(memory_bandwidth_text(Some(42), None, None), "MBW 42%");
-    }
-
-    #[test]
-    fn bandwidth_falls_back_to_dram_throughput() {
+        assert_eq!(bandwidth(None, None, None), "");
+        assert_eq!(bandwidth(None, Some(u16::MAX), Some(u16::MAX)), "");
         assert_eq!(
-            memory_bandwidth_text(None, Some(10_860), Some(5_257)),
-            "DRAM R10.9G/s W5.3G/s"
-        );
-        assert_eq!(
-            memory_bandwidth_text(None, Some(890), Some(0)),
-            "DRAM R890M/s W0M/s"
+            bandwidth(None, Some(u16::MAX), Some(512)),
+            " DRAM R — W 512M/s"
         );
         assert_eq!(fmt_bandwidth_rate(999), "999M/s");
         assert_eq!(fmt_bandwidth_rate(1_000), "1.0G/s");
     }
 
     #[test]
-    fn bandwidth_handles_unsupported_metrics() {
-        assert_eq!(memory_bandwidth_text(None, None, None), "");
+    fn thermal_metrics_are_power_first_and_omit_missing_values() {
+        let theme = Theme::load(DEFAULT_THEME);
+        let thermal =
+            |power, cap, gpu, memory| text(&thermal_metrics(power, cap, gpu, memory, &theme));
         assert_eq!(
-            memory_bandwidth_text(None, Some(u16::MAX), Some(u16::MAX)),
-            ""
+            thermal(Some(57), Some(303), Some(45), Some(70)),
+            " 57/303W  GPU 45°C  MEM 70°C"
         );
-        assert_eq!(
-            memory_bandwidth_text(None, Some(u16::MAX), Some(512)),
-            "DRAM R- W512M/s"
-        );
+        assert_eq!(thermal(Some(9), None, None, None), " 9W");
+        assert_eq!(thermal(None, None, None, Some(70)), " MEM 70°C");
+        assert_eq!(thermal(None, None, None, None), "");
     }
 
     #[test]
-    fn thermal_metrics_are_power_first_and_omit_missing_values() {
-        assert_eq!(
-            thermal_metrics(Some(57), Some(303), Some(45), Some(70)),
-            vec![
-                ThermalMetric::Power("57/303W".into()),
-                ThermalMetric::Temperature("GPU 45°C".into()),
-                ThermalMetric::Temperature("MEM 70°C".into()),
-            ]
-        );
-        assert_eq!(
-            thermal_metrics(None, None, None, Some(70)),
-            vec![ThermalMetric::Temperature("MEM 70°C".into())]
-        );
-        assert!(thermal_metrics(None, None, None, None).is_empty());
+    fn labels_are_dim_and_temperatures_show_heat() {
+        let theme = Theme::load(DEFAULT_THEME);
+        let thermal = thermal_metrics(Some(57), None, Some(45), Some(100), &theme);
+        assert_eq!(color(&thermal, "  GPU "), theme.label());
+        assert_eq!(color(&thermal, "45°C"), theme.temp().sample(0.45));
+        assert_eq!(color(&thermal, "100°C"), theme.critical());
+        let clocks = clocks_fan(Some(2482), Some(1000), None, true, &theme);
+        assert_eq!(color(&clocks, "2482M"), theme.clock());
+        assert_eq!(color(&clocks, "1000M"), theme.main_fg());
     }
 
     #[test]
@@ -681,8 +636,6 @@ mod tests {
         assert_eq!(effective_power_cap(0, 303), Some(303));
         assert_eq!(effective_power_cap(280, 303), Some(280));
         assert_eq!(effective_power_cap(0, 0), None);
-        assert_eq!(power_text(Some(9), Some(303)), "9/303W");
-        assert_eq!(power_text(None, Some(303)), "  -");
     }
 
     #[test]

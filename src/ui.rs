@@ -16,13 +16,31 @@ use ratatui::widgets::{Block, Borders, Paragraph};
 use crate::app::{App, Section};
 use crate::clock::Utc;
 use crate::gauge;
-use crate::theme::SectionBox;
+use crate::theme::{SectionBox, Theme};
 
 mod cpu;
 mod gpu;
 mod help;
 mod npu;
 mod processes;
+
+#[cfg(test)]
+mod spans {
+    use ratatui::style::Color;
+    use ratatui::text::Span;
+
+    pub fn text(spans: &[Span]) -> String {
+        spans.iter().map(|span| span.content.as_ref()).collect()
+    }
+
+    pub fn color(spans: &[Span], content: &str) -> Color {
+        spans
+            .iter()
+            .find(|span| span.content == content)
+            .and_then(|span| span.style.fg)
+            .unwrap_or_else(|| panic!("no span {content:?} in {:?}", text(spans)))
+    }
+}
 
 pub fn draw(f: &mut Frame, app: &mut App) {
     let area = f.area();
@@ -167,6 +185,25 @@ fn section_block(app: &App, s: Section, title: &str, box_kind: SectionBox) -> Bl
 
 fn collapse_indicator(collapsed: bool) -> &'static str {
     if collapsed { "▸" } else { "▾" }
+}
+
+fn label(text: &str, theme: &Theme) -> Span<'static> {
+    Span::styled(text.to_string(), Style::default().fg(theme.label()))
+}
+
+/// A reading in `color`, or a dim dash.
+fn value(text: Option<String>, color: Color, theme: &Theme) -> Span<'static> {
+    match text {
+        Some(text) => Span::styled(text, Style::default().fg(color)),
+        None => label("—", theme),
+    }
+}
+
+/// Reaches the hottest color at 100°C.
+fn temperature(celsius: Option<i64>, theme: &Theme) -> Span<'static> {
+    let heat = celsius.unwrap_or(0) as f64 / 100.0;
+    let text = celsius.map(|celsius| format!("{celsius}°C"));
+    value(text, theme.temp().sample(heat), theme)
 }
 
 fn render_bar(app: &App, bar: gauge::Bar<'_>) -> Line<'static> {

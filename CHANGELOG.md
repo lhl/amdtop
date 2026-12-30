@@ -16,8 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Dim labels in the CPU section and color temperature, load, and memory by
-  severity.
+- Dim labels and color temperature, load, and memory by severity.
 - Exit with status 2 for invalid options.
 
 ### Fixed

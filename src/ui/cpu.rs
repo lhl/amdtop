@@ -11,7 +11,7 @@ use crate::theme::{SectionBox, Theme, UtilKind};
 
 use crate::units::{fmt_bytes, fmt_rate};
 
-use super::{render_bar, section_block, stack};
+use super::{label, render_bar, section_block, stack, temperature, value};
 
 const CPU_VALUE_WIDTH: usize = 15;
 
@@ -176,18 +176,6 @@ fn draw_core_grid(f: &mut Frame, area: Rect, app: &App) {
     }
 }
 
-fn label(text: &str, theme: &Theme) -> Span<'static> {
-    Span::styled(text.to_string(), Style::default().fg(theme.label()))
-}
-
-/// A reading in `color`, or a dim dash.
-fn value(text: Option<String>, color: Color, theme: &Theme) -> Span<'static> {
-    match text {
-        Some(text) => Span::styled(text, Style::default().fg(color)),
-        None => label("—", theme),
-    }
-}
-
 fn stats(
     sensors: &CpuSensors,
     mem: &SystemMem,
@@ -198,14 +186,12 @@ fn stats(
     let clock = sensors
         .frequency_mhz
         .map(|mhz| format!("{:.2} GHz", f64::from(mhz) / 1000.0));
-    let heat = sensors.temperature_celsius.unwrap_or(0) as f64 / 100.0;
-    let temperature = sensors.temperature_celsius.map(|temp| format!("{temp}°C"));
     let power = sensors.power_watts.map(|watts| format!("{watts}W"));
     let mut spans = vec![
         label(" ", theme),
         value(clock, theme.clock(), theme),
         label("  ", theme),
-        value(temperature, theme.temp().sample(heat), theme),
+        temperature(sensors.temperature_celsius, theme),
         label("  ", theme),
         value(power, theme.power(), theme),
     ];
@@ -341,9 +327,6 @@ fn short_model(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use ratatui::style::Color;
-    use ratatui::text::Span;
-
     use super::{
         available_color, fmt_gb, grid_dimensions, load_color, memory_activity, pressure_color,
         short_model, stats, system_fan_text,
@@ -352,6 +335,7 @@ mod tests {
     use crate::cpu::SystemMem;
     use crate::memory::{MemoryActivity, SwapRate};
     use crate::theme::Theme;
+    use crate::ui::spans::{color, text};
 
     const GIB: u64 = 1 << 30;
 
@@ -375,18 +359,6 @@ mod tests {
 
     fn theme() -> Theme {
         Theme::load("tokyo-night")
-    }
-
-    fn text(spans: &[Span]) -> String {
-        spans.iter().map(|span| span.content.as_ref()).collect()
-    }
-
-    fn color(spans: &[Span], content: &str) -> Color {
-        spans
-            .iter()
-            .find(|span| span.content == content)
-            .and_then(|span| span.style.fg)
-            .unwrap_or_else(|| panic!("no span {content:?} in {:?}", text(spans)))
     }
 
     #[test]

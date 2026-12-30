@@ -6,9 +6,9 @@ use ratatui::widgets::{Paragraph, Row, Table};
 
 use crate::app::{App, NpuFirmware, NpuTelemetry, Section};
 use crate::gauge::{self, Kind};
-use crate::theme::{SectionBox, UtilKind};
+use crate::theme::{SectionBox, Theme, UtilKind};
 
-use super::{render_bar, section_block, stack};
+use super::{label, render_bar, section_block, stack, value};
 
 pub(super) fn draw(f: &mut Frame, area: Rect, app: &App) {
     let block = section_block(app, Section::Npu, "NPU", SectionBox::Npu);
@@ -73,25 +73,22 @@ pub(super) fn draw(f: &mut Frame, area: Rect, app: &App) {
         .unwrap_or("unknown");
     f.render_widget(
         Paragraph::new(Line::from(vec![
-            Span::styled(" fw ", Style::default().fg(app.theme.graph_text())),
-            Span::styled(firmware, Style::default().fg(app.theme.proc_misc())),
+            label(" fw ", &app.theme),
+            value(Some(firmware.into()), app.theme.main_fg(), &app.theme),
         ])),
         left[1],
     );
     let bdf = npu.map_or("unknown", |npu| npu.bdf.as_str());
     f.render_widget(
         Paragraph::new(Line::from(vec![
-            Span::styled(" bdf ", Style::default().fg(app.theme.graph_text())),
-            Span::styled(bdf, Style::default().fg(app.theme.proc_misc())),
+            label(" bdf ", &app.theme),
+            value(Some(bdf.into()), app.theme.main_fg(), &app.theme),
         ])),
         left[2],
     );
     let telemetry = telemetry_label(app.npu_telemetry, fdinfo_supported);
     f.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            format!(" {telemetry}"),
-            Style::default().fg(app.theme.graph_text()),
-        ))),
+        Paragraph::new(Line::from(label(&format!(" {telemetry}"), &app.theme))),
         left[3],
     );
 
@@ -122,12 +119,9 @@ pub(super) fn draw(f: &mut Frame, area: Rect, app: &App) {
             right[1],
         );
     }
-    if let Some(text) = app.npu_firmware.map(firmware_text) {
+    if let Some(firmware) = app.npu_firmware {
         f.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                format!(" {text}"),
-                Style::default().fg(app.theme.graph_text()),
-            ))),
+            Paragraph::new(Line::from(firmware_spans(firmware, &app.theme))),
             right[2],
         );
     }
@@ -160,10 +154,7 @@ pub(super) fn draw(f: &mut Frame, area: Rect, app: &App) {
             " NPU present; amdxdna fdinfo telemetry unavailable "
         };
         f.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                msg,
-                Style::default().fg(app.theme.graph_text()),
-            ))),
+            Paragraph::new(Line::from(label(msg, &app.theme))),
             top_table[1],
         );
         return;
@@ -207,15 +198,21 @@ fn process_npu_text(engine_counter: bool, npu: i64) -> String {
     }
 }
 
-fn firmware_text(firmware: NpuFirmware) -> String {
-    [
-        firmware.clock_mhz.map(|clock| format!("{clock} MHz")),
-        firmware.power_w.map(|power| format!("{power:.2} W")),
-    ]
-    .into_iter()
-    .flatten()
-    .collect::<Vec<_>>()
-    .join("  ")
+/// Dim when idle, like other readings of zero.
+fn firmware_spans(firmware: NpuFirmware, theme: &Theme) -> Vec<Span<'static>> {
+    let color = |active: bool, color| if active { color } else { theme.label() };
+    let mut spans = Vec::new();
+    if let Some(clock) = firmware.clock_mhz {
+        spans.push(label(" ", theme));
+        let color = color(clock > 0, theme.clock());
+        spans.push(value(Some(format!("{clock} MHz")), color, theme));
+    }
+    if let Some(power) = firmware.power_w {
+        spans.push(label(if spans.is_empty() { " " } else { "  " }, theme));
+        let color = color(power >= 0.005, theme.power());
+        spans.push(value(Some(format!("{power:.2} W")), color, theme));
+    }
+    spans
 }
 
 pub(super) fn process_count(app: &App) -> usize {
@@ -237,8 +234,10 @@ fn npu_ctx_count(app: &App) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{context_text, firmware_text, process_npu_text, telemetry_label};
+    use super::{context_text, firmware_spans, process_npu_text, telemetry_label};
     use crate::app::{NpuFirmware, NpuTelemetry};
+    use crate::theme::{DEFAULT_THEME, Theme};
+    use crate::ui::spans::{color, text};
 
     #[test]
     fn telemetry_label_names_the_utilization_source() {
@@ -277,16 +276,21 @@ mod tests {
     }
 
     #[test]
-    fn firmware_text_shows_clock_and_power() {
-        let fw = NpuFirmware {
+    fn firmware_shows_clock_and_power_and_dims_zero() {
+        let theme = Theme::load(DEFAULT_THEME);
+        let busy = NpuFirmware {
             clock_mhz: Some(1802),
             power_w: Some(1.604),
         };
-        assert_eq!(firmware_text(fw), "1802 MHz  1.60 W");
-        let fw = NpuFirmware {
-            power_w: None,
-            ..fw
+        let spans = firmware_spans(busy, &theme);
+        assert_eq!(text(&spans), " 1802 MHz  1.60 W");
+        assert_eq!(color(&spans, "1802 MHz"), theme.clock());
+        let idle = NpuFirmware {
+            clock_mhz: None,
+            power_w: Some(0.0),
         };
-        assert_eq!(firmware_text(fw), "1802 MHz");
+        let spans = firmware_spans(idle, &theme);
+        assert_eq!(text(&spans), " 0.00 W");
+        assert_eq!(color(&spans, "0.00 W"), theme.label());
     }
 }
