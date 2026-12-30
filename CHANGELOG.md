@@ -10,21 +10,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Toggle between the theme and terminal background with `g`.
-- Report the platform fan's measured speed in the CPU stats row, read from the
-  embedded controller's hwmon device, because APUs such as Strix Halo expose no
-  tachometer of their own.
+- Show system fan speed in the CPU section.
+- Show NPU clock and power.
 
 ### Fixed
 
 - Include VRAM in APU memory usage, with separate VRAM and GTT gauges on APUs
   with more than 1 GiB of VRAM.
 - Fix GPU utilization stuck at 0% on the Steam Deck.
-- Show NPU utilization from the APU's `gpu_metrics` table when amdxdna fdinfo
-  has no busy-time counter that `libamdgpu_top` can parse, as with the in-tree
-  driver. The NPU gauge read 0% while the NPU was busy. The panel names the
-  source in use and shows NPU clock and power.
-- Show per-context NPU% as `N/A` instead of `0` when no busy-time counter is
-  available.
+- Fix NPU utilization stuck at 0% with the in-tree `amdxdna` driver.
+- Show per-context NPU% as `N/A` when the driver does not report it.
 
 ## [0.2.6] - 2026-07-23
 

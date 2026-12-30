@@ -7,4 +7,4 @@
 |---|---|
 | Discrete GPU | `MEM` (VRAM) |
 | APU, up to 1 GiB VRAM | `MEM` (VRAM + GTT) |
-| APU, over 1 GiB VRAM | `VRAM` and `GTT`; the graph and collapsed view show the fuller one |
+| APU, over 1 GiB VRAM | `VRAM` and `GTT` (graph shows the fuller) |
