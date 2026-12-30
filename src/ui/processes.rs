@@ -126,8 +126,14 @@ fn collect_process_rows(app: &App) -> Vec<ProcessRow> {
         .collect()
 }
 
-/// Key 0 keeps the native order. Ties sort by PID so rows do not jump around.
+/// Key 0 is the native order. Ties sort by PID so rows do not jump around.
 fn sort_process_rows(rows: &mut [ProcessRow], key: usize, desc: bool) {
+    if key == 0 {
+        if desc {
+            rows.reverse();
+        }
+        return;
+    }
     rows.sort_by(|a, b| {
         let order = match key {
             1 => a.pid.cmp(&b.pid),
@@ -147,13 +153,13 @@ fn sort_process_rows(rows: &mut [ProcessRow], key: usize, desc: bool) {
 }
 
 /// The header labels, with a direction arrow appended to the active sort
-/// column. Key 0 (native order) marks no column.
+/// column. Native order is unmarked unless reversed.
 fn header_cells(sort_key: usize, desc: bool) -> Vec<String> {
     PROCESS_COLUMNS
         .iter()
         .enumerate()
         .map(|(col, label)| {
-            if col == sort_key && sort_key >= 1 {
+            if col == sort_key && (sort_key > 0 || desc) {
                 format!("{label}{}", if desc { "▼" } else { "▲" })
             } else {
                 (*label).to_string()
@@ -250,18 +256,19 @@ mod tests {
     }
 
     #[test]
-    fn native_key_keeps_existing_order() {
+    fn native_key_keeps_or_reverses_existing_order() {
         let mut rows = vec![
             test_row(3, 300, "c", None),
             test_row(1, 100, "a", None),
             test_row(2, 200, "b", None),
         ];
 
-        sort_process_rows(&mut rows, 0, true);
-        assert_eq!(pids(&rows), vec![3, 1, 2]);
-
         sort_process_rows(&mut rows, 0, false);
         assert_eq!(pids(&rows), vec![3, 1, 2]);
+
+        sort_process_rows(&mut rows, 0, true);
+        assert_eq!(pids(&rows), vec![2, 1, 3]);
+        assert_eq!(header_cells(0, true)[0], "GPU▼");
     }
 
     #[test]
