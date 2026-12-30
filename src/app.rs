@@ -471,12 +471,10 @@ fn sorts_descending(key: usize) -> bool {
 }
 
 fn discover_devices() -> DiscoveredDevices {
-    // The backend panics when the amdgpu driver is not loaded.
-    let mut device_paths = if Path::new(AMDGPU_DRIVER_PATH).is_dir() {
-        DevicePath::get_device_path_list()
-    } else {
-        Vec::new()
-    };
+    let mut device_paths = list_devices(
+        Path::new(AMDGPU_DRIVER_PATH),
+        DevicePath::get_device_path_list,
+    );
     // libamdgpu_top discovers devices through read_dir(), whose order is
     // unspecified. PCI order is deterministic and matches the physical
     // ordering used by ROCm's system-management tools.
@@ -514,6 +512,15 @@ fn discover_devices() -> DiscoveredDevices {
         process_device_paths,
         npu_info,
     }
+}
+
+/// The backend panics when it cannot list the driver directory. `catch_unwind`
+/// covers a driver unloaded after the check.
+fn list_devices<T>(driver: &Path, enumerate: fn() -> Vec<T>) -> Vec<T> {
+    if fs::read_dir(driver).is_err() {
+        return Vec::new();
+    }
+    catch_unwind(enumerate).unwrap_or_default()
 }
 
 /// The backend panics without libdrm or an accessible render node, so check
@@ -884,10 +891,30 @@ mod tests {
 
     use super::{
         FdinfoProbe, GpuMemory, NpuFirmware, NpuInfo, NpuTelemetry, PROCESS_COLUMNS,
-        activate_if_awake, can_open, corrected_activity, npu_busy, pair_by_key, parse_fdinfo_probe,
-        parse_process_rss_kb, same_npu_device, send_process_targets_after_activation,
-        sorts_descending,
+        activate_if_awake, can_open, corrected_activity, list_devices, npu_busy, pair_by_key,
+        parse_fdinfo_probe, parse_process_rss_kb, same_npu_device,
+        send_process_targets_after_activation, sorts_descending,
     };
+
+    #[test]
+    fn unreadable_driver_directory_lists_no_devices() {
+        use std::fs::{Permissions, create_dir, read_dir, remove_dir, set_permissions};
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory =
+            std::env::temp_dir().join(format!("amdtop-driver-test-{}", std::process::id()));
+        create_dir(&directory).expect("create test directory");
+        assert_eq!(list_devices(&directory, || vec![1]), [1]);
+        assert!(list_devices::<u8>(&directory, || panic!("driver unloaded")).is_empty());
+
+        set_permissions(&directory, Permissions::from_mode(0o000)).expect("chmod");
+        // Root can read it anyway.
+        if read_dir(&directory).is_err() {
+            assert!(list_devices(&directory, || vec![1]).is_empty());
+        }
+        remove_dir(&directory).expect("remove test directory");
+        assert!(list_devices(&directory, || vec![1]).is_empty());
+    }
 
     #[test]
     fn unsupported_npu_firmware_fields_are_dropped() {
