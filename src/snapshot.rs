@@ -123,8 +123,9 @@ struct Npu {
     utilization_source: Option<&'static str>,
     clock_mhz: Option<u16>,
     power_watts: Option<f64>,
-    /// `null` when contexts cannot be read.
-    clients: Option<Vec<NpuClient>>,
+    /// `null` when contexts cannot be read, absent with `--no-processes`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    clients: Option<Option<Vec<NpuClient>>>,
 }
 
 #[derive(Serialize)]
@@ -132,7 +133,7 @@ struct NpuClient {
     pid: i32,
     name: String,
     contexts: usize,
-    memory_bytes: u64,
+    memory_bytes: Option<u64>,
     utilization_percent: Option<i64>,
 }
 
@@ -153,8 +154,8 @@ struct ProcessRecord {
 #[derive(Serialize)]
 struct ProcessGpu {
     pci: String,
-    vram_bytes: u64,
-    gtt_bytes: u64,
+    vram_bytes: Option<u64>,
+    gtt_bytes: Option<u64>,
     gtt_change_60s_bytes: Option<i64>,
     gfx_percent: Option<i64>,
     compute_percent: Option<i64>,
@@ -222,7 +223,7 @@ impl Snapshot {
             cpu: Cpu {
                 model: app.cpu_model.clone(),
                 utilization_percent: app.cpu.is_measured().then(|| round(app.cpu.cpu_percent)),
-                load_average: mem.known.then_some([mem.load1, mem.load5, mem.load15]),
+                load_average: mem.load,
                 frequency_mhz: sensors.frequency_mhz,
                 temperature_celsius: sensors.temperature_celsius,
                 power_watts: sensors.power_watts,
@@ -237,8 +238,8 @@ impl Snapshot {
                     .collect(),
             },
             memory: Memory {
-                total_bytes: mem.known.then(|| kib(mem.mem_total_kb)),
-                available_bytes: mem.known.then(|| kib(mem.mem_avail_kb)),
+                total_bytes: mem.mem_total_kb.map(kib),
+                available_bytes: mem.mem_avail_kb.map(kib),
                 shared_bytes: mem.shared_kb.map(kib),
                 cached_bytes: mem.cached_kb.map(kib),
                 dirty_bytes: mem.dirty_kb.map(kib),
@@ -255,10 +256,8 @@ impl Snapshot {
                     .collect(),
             },
             swap: Swap {
-                total_bytes: mem.known.then(|| kib(mem.swap_total_kb)),
-                used_bytes: mem
-                    .known
-                    .then(|| kib(mem.swap_total_kb.saturating_sub(mem.swap_free_kb))),
+                total_bytes: mem.swap_total_kb.map(kib),
+                used_bytes: mem.swap_used_kb().map(kib),
                 backing: mem.activity.swap_backing.map(|backing| backing.label()),
                 zram_ram_bytes: mem.activity.zram_bytes,
                 in_bytes_per_second: mem.activity.swap_rate.map(|rate| rate.incoming),
@@ -271,7 +270,7 @@ impl Snapshot {
                 .enumerate()
                 .map(|(index, gpu)| Gpu::new(index, gpu))
                 .collect(),
-            npu: Npu::new(app),
+            npu: Npu::new(app, options.processes),
             processes: options.processes.then(|| {
                 app.processes
                     .iter()
@@ -349,7 +348,7 @@ impl Gpu {
 }
 
 impl Npu {
-    fn new(app: &App) -> Option<Self> {
+    fn new(app: &App, processes: bool) -> Option<Self> {
         let info = app.npu_info.as_ref()?;
         let utilization_source = match app.npu_telemetry {
             NpuTelemetry::Fdinfo => Some("fdinfo"),
@@ -367,19 +366,25 @@ impl Npu {
                 .npu_firmware
                 .and_then(|firmware| firmware.power_w)
                 .map(round),
-            clients: (info.fdinfo_supported && app.npu_sampled()).then(|| {
-                app.active_apps()
+            clients: processes.then(|| {
+                if !info.fdinfo_supported || !app.npu_sampled() {
+                    return None;
+                }
+                let clients = app
+                    .active_apps()
                     .flat_map(|app| &app.stat.xdna_fdinfo.proc_usage)
                     .map(|client| NpuClient {
                         pid: client.pid,
                         name: client.name.clone(),
                         contexts: client.ids_count,
-                        memory_bytes: kib(client.usage.total_memory),
+                        memory_bytes: (client.ids_count > 0)
+                            .then(|| kib(client.usage.total_memory)),
                         utilization_percent: (info.engine_counter
+                            && client.ids_count > 0
                             && app.npu_client_measured(client.pid))
                         .then_some(client.usage.npu.max(0)),
-                    })
-                    .collect()
+                    });
+                Some(clients.collect())
             }),
         })
     }
@@ -399,8 +404,8 @@ impl ProcessRecord {
                 .iter()
                 .map(|client| ProcessGpu {
                     pci: client.pci.clone(),
-                    vram_bytes: kib(client.vram_kib),
-                    gtt_bytes: kib(client.gtt_kib),
+                    vram_bytes: client.vram_kib.map(kib),
+                    gtt_bytes: client.gtt_kib.map(kib),
                     gtt_change_60s_bytes: client.gtt_change_kib.map(signed_kib),
                     gfx_percent: client.engines.map(|engines| engines.gfx),
                     compute_percent: client.engines.map(|engines| engines.compute),
@@ -552,13 +557,17 @@ impl Gpu {
 impl Npu {
     fn text(&self) -> String {
         let usage = self.utilization_percent.zip(self.utilization_source);
-        format!(
-            "NPU   {}  {}  {}  clients {}",
+        let mut text = format!(
+            "NPU   {}  {}  {}",
             self.pci,
             self.name,
             or_dash(usage, |(percent, source)| format!("{percent}% ({source})")),
-            or_dash(self.clients.as_ref(), |clients| clients.len().to_string()),
-        )
+        );
+        if let Some(clients) = &self.clients {
+            let count = or_dash(clients.as_ref(), |clients| clients.len().to_string());
+            let _ = write!(text, "  clients {count}");
+        }
+        text
     }
 }
 
@@ -571,8 +580,10 @@ fn process_text(processes: &[ProcessRecord]) -> Vec<String> {
         "PID", "NAME", "RSS", "SWAP", "VRAM", "GTT", "GFX%", "CPU%"
     )];
     for process in sorted.iter().take(PRINTED_PROCESSES) {
-        let sum = |pick: fn(&ProcessGpu) -> u64| {
-            (!process.gpus.is_empty()).then(|| process.gpus.iter().map(pick).sum())
+        let sum = |pick: fn(&ProcessGpu) -> Option<u64>| {
+            (!process.gpus.is_empty())
+                .then(|| process.gpus.iter().map(pick).sum::<Option<u64>>())
+                .flatten()
         };
         let gfx = process.gpus.iter().filter_map(|gpu| gpu.gfx_percent).max();
         let name: String = printable(&process.name).chars().take(15).collect();
@@ -612,8 +623,9 @@ mod tests {
         Core, Cpu, Gpu, Memory, Npu, NpuClient, Pool, ProcessDetail, ProcessGpu, ProcessRecord,
         Snapshot, Swap, TmpfsRecord, gpu_state,
     };
-    use crate::app::App;
+    use crate::app::{App, NpuInfo};
     use crate::cli::SnapshotOptions;
+    use crate::processes::{GpuClient, Process};
 
     const GIB: u64 = 1 << 30;
 
@@ -629,8 +641,8 @@ mod tests {
                 .iter()
                 .map(|&(pci, gtt_bytes)| ProcessGpu {
                     pci: pci.into(),
-                    vram_bytes: GIB,
-                    gtt_bytes,
+                    vram_bytes: Some(GIB),
+                    gtt_bytes: Some(gtt_bytes),
                     gtt_change_60s_bytes: None,
                     gfx_percent: Some(7),
                     compute_percent: Some(0),
@@ -718,13 +730,13 @@ mod tests {
                 utilization_source: Some("gpu_metrics"),
                 clock_mhz: Some(1800),
                 power_watts: Some(1.6),
-                clients: Some(vec![NpuClient {
+                clients: Some(Some(vec![NpuClient {
                     pid: 5,
                     name: "npu-app".into(),
                     contexts: 2,
-                    memory_bytes: 4096,
+                    memory_bytes: Some(4096),
                     utilization_percent: None,
-                }]),
+                }])),
             }),
             processes: Some(vec![process(
                 10,
@@ -968,6 +980,65 @@ mod tests {
         let text = snapshot.text();
         assert!(text.contains("load —"), "{text}");
         assert!(text.contains("MEM   — / —"), "{text}");
+    }
+
+    #[test]
+    fn no_processes_leaves_out_npu_clients() {
+        let mut app = App::without_devices(None);
+        app.npu_info = Some(NpuInfo {
+            name: "Test NPU".into(),
+            bdf: "0000:04:00.1".into(),
+            fw_version: None,
+            fdinfo_supported: true,
+            engine_counter: true,
+        });
+        let mut options = SnapshotOptions {
+            json: true,
+            all: false,
+            processes: false,
+            detail: false,
+            interval: Duration::from_secs(1),
+            count: 1,
+        };
+        let snapshot = Snapshot::new(&app, Duration::from_secs(1), &options);
+        let value = parse(&snapshot);
+        assert_eq!(value["npu"]["name"], "Test NPU");
+        assert!(value["npu"].get("clients").is_none());
+        assert!(!snapshot.text().contains("clients"));
+
+        // Unreadable clients are still reported as unknown.
+        options.processes = true;
+        let value = parse(&Snapshot::new(&app, Duration::from_secs(1), &options));
+        assert_eq!(value["npu"].get("clients"), Some(&Value::Null));
+    }
+
+    #[test]
+    fn unknown_readings_do_not_hide_known_ones() {
+        let options = SnapshotOptions {
+            json: true,
+            all: false,
+            processes: true,
+            detail: false,
+            interval: Duration::from_secs(1),
+            count: 1,
+        };
+        let mut app = App::without_devices(None);
+        app.mem.mem_total_kb = Some(2048);
+        app.processes = vec![Process {
+            pid: 10,
+            name: "gpu-app".into(),
+            gpus: vec![GpuClient::default()],
+            ..Process::default()
+        }];
+        let snapshot = Snapshot::new(&app, Duration::from_secs(1), &options);
+        let value = parse(&snapshot);
+        assert_eq!(value["memory"]["total_bytes"], 2 << 20);
+        assert_eq!(value["memory"]["available_bytes"], Value::Null);
+        assert_eq!(value["cpu"]["load_average"], Value::Null);
+        let gpu = &value["processes"][0]["gpus"][0];
+        assert_eq!(gpu["vram_bytes"], Value::Null);
+        assert_eq!(gpu["gtt_bytes"], Value::Null);
+        assert_eq!(gpu["gfx_percent"], Value::Null);
     }
 
     #[test]

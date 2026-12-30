@@ -356,7 +356,7 @@ impl Theme {
         Self::load_from(name, &theme_dirs())
     }
 
-    fn load_from(name: &str, directories: &[PathBuf]) -> Self {
+    pub fn load_from(name: &str, directories: &[PathBuf]) -> Self {
         for directory in directories {
             let path = directory.join(format!("{name}.toml"));
             if let Ok(text) = fs::read_to_string(path)
@@ -372,11 +372,7 @@ impl Theme {
             .unwrap_or_else(Self::default_tokyo_night)
     }
 
-    pub fn list_available() -> Vec<String> {
-        Self::list_available_from(&theme_dirs())
-    }
-
-    fn list_available_from(directories: &[PathBuf]) -> Vec<String> {
+    pub fn list_available_from(directories: &[PathBuf]) -> Vec<String> {
         let mut names: BTreeSet<String> = builtin::names().map(str::to_string).collect();
         for directory in directories {
             if let Ok(entries) = fs::read_dir(directory) {
@@ -641,7 +637,7 @@ pub enum UtilKind {
     Npu,
 }
 
-fn theme_dirs() -> Vec<PathBuf> {
+pub fn theme_dirs() -> Vec<PathBuf> {
     let xdg_config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
     let home = std::env::var_os("HOME").map(PathBuf::from);
     theme_dirs_from(xdg_config.as_deref(), home.as_deref())

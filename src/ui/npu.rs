@@ -141,7 +141,11 @@ pub(super) fn draw(f: &mut Frame, area: Rect, app: &App) {
                 pu.pid.to_string(),
                 pu.name.chars().take(24).collect::<String>(),
                 pu.ids_count.to_string(),
-                format!("{}K", pu.usage.total_memory),
+                if pu.ids_count > 0 {
+                    format!("{}K", pu.usage.total_memory)
+                } else {
+                    "—".into()
+                },
                 process_npu_text(engine_counter, pu.usage.npu),
             ])
         })

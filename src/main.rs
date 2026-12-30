@@ -12,6 +12,7 @@ use ratatui::backend::CrosstermBackend;
 
 mod app;
 mod cli;
+mod clients;
 mod clock;
 mod config;
 mod cpu;

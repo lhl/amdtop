@@ -95,8 +95,12 @@ impl ProcessRow<'_> {
             Column::Name => None,
             Column::Rss => self.process.rss_kib.map(|kib| kib as f64),
             Column::Swap => self.process.swap_kib.map(|kib| kib as f64),
-            Column::Vram => client.map(|client| client.vram_kib as f64),
-            Column::Gtt => client.map(|client| client.gtt_kib as f64),
+            Column::Vram => client
+                .and_then(|client| client.vram_kib)
+                .map(|kib| kib as f64),
+            Column::Gtt => client
+                .and_then(|client| client.gtt_kib)
+                .map(|kib| kib as f64),
             Column::Gfx => engine(|engines| engines.gfx),
             Column::Compute => engine(|engines| engines.compute),
             Column::Dma => engine(|engines| engines.dma),
@@ -114,8 +118,8 @@ impl ProcessRow<'_> {
             Column::Name => self.process.name.chars().take(24).collect(),
             Column::Rss => fmt_kib(self.process.rss_kib),
             Column::Swap => fmt_kib(self.process.swap_kib),
-            Column::Vram => fmt_kib(client.map(|client| client.vram_kib)),
-            Column::Gtt => fmt_kib(client.map(|client| client.gtt_kib)),
+            Column::Vram => fmt_kib(client.and_then(|client| client.vram_kib)),
+            Column::Gtt => fmt_kib(client.and_then(|client| client.gtt_kib)),
             Column::RssChange => fmt_change(self.process.rss_change_kib),
             Column::GttChange => fmt_change(client.and_then(|client| client.gtt_change_kib)),
             _ => self
@@ -324,8 +328,8 @@ mod tests {
             cpu_percent: Some(3200.0),
             gpus: vec![GpuClient {
                 gpu: 10,
-                vram_kib: 117 << 20,
-                gtt_kib: 1023 << 10,
+                vram_kib: Some(117 << 20),
+                gtt_kib: Some(1023 << 10),
                 gtt_change_kib: Some(117 << 20),
                 engines: Some(Engines {
                     gfx: 100,
@@ -471,7 +475,7 @@ mod tests {
             name: name.into(),
             rss_kib,
             gpus: vec![GpuClient {
-                vram_kib,
+                vram_kib: Some(vram_kib),
                 ..GpuClient::default()
             }],
             ..Process::default()

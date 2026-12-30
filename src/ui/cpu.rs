@@ -28,19 +28,19 @@ pub(super) fn draw(f: &mut Frame, area: Rect, app: &App) {
                 Style::default().fg(app.theme.util_color(app.cpu.cpu_percent, UtilKind::Cpu)),
             ),
             Span::styled(
-                format!(
-                    "load {:.2} {:.2} {:.2}  ",
-                    app.mem.load1, app.mem.load5, app.mem.load15
+                app.mem.load.map_or_else(
+                    || "load —  ".into(),
+                    |[one, five, fifteen]| format!("load {one:.2} {five:.2} {fifteen:.2}  "),
                 ),
                 Style::default().fg(app.theme.graph_text()),
             ),
             Span::styled(
                 format!(
-                    "MEM {:.1}G/{:.0}G  SWP {:.1}G/{:.0}G",
-                    app.mem.mem_used_gb(),
-                    app.mem.mem_total_gb(),
-                    app.mem.swap_used_gb(),
-                    app.mem.swap_total_gb()
+                    "MEM {}/{}  SWP {}/{}",
+                    fmt_gb(app.mem.mem_used_kb(), 1),
+                    fmt_gb(app.mem.mem_total_kb, 0),
+                    fmt_gb(app.mem.swap_used_kb(), 1),
+                    fmt_gb(app.mem.swap_total_kb, 0)
                 ),
                 Style::default().fg(app.theme.proc_misc()),
             ),
@@ -78,26 +78,26 @@ pub(super) fn draw(f: &mut Frame, area: Rect, app: &App) {
     // MEM + SWP bars with absolute numbers (fixed value field => aligned tracks)
     let mem_val = format!(
         "{} / {}",
-        fmt_gb(app.mem.mem_used_gb()),
-        fmt_gb(app.mem.mem_total_gb())
+        fmt_gb(app.mem.mem_used_kb(), 1),
+        fmt_gb(app.mem.mem_total_kb, 1)
     );
     f.render_widget(
         Paragraph::new(render_bar(
             app,
-            gauge::Bar::new("MEM", Some(app.mem.mem_used_pct()), w, Kind::Mem)
+            gauge::Bar::new("MEM", app.mem.mem_used_pct(), w, Kind::Mem)
                 .with_value(&mem_val, CPU_VALUE_WIDTH),
         )),
         rl[2],
     );
     let swp_val = format!(
         "{} / {}",
-        fmt_gb(app.mem.swap_used_gb()),
-        fmt_gb(app.mem.swap_total_gb())
+        fmt_gb(app.mem.swap_used_kb(), 1),
+        fmt_gb(app.mem.swap_total_kb, 1)
     );
     f.render_widget(
         Paragraph::new(render_bar(
             app,
-            gauge::Bar::new("SWP", Some(app.mem.swap_used_pct()), w, Kind::Mem)
+            gauge::Bar::new("SWP", app.mem.swap_used_pct(), w, Kind::Mem)
                 .with_value(&swp_val, CPU_VALUE_WIDTH),
         )),
         rl[3],
@@ -209,10 +209,18 @@ fn stats(
         label("  ", theme),
         value(power, theme.power(), theme),
     ];
-    for (gap, load) in [("  load ", mem.load1), (" ", mem.load5), (" ", mem.load15)] {
-        spans.push(label(gap, theme));
-        let color = load_color(load, cores, theme);
-        spans.push(value(Some(format!("{load:.2}")), color, theme));
+    spans.push(label("  load ", theme));
+    match mem.load {
+        Some(loads) => {
+            for (index, load) in loads.into_iter().enumerate() {
+                if index > 0 {
+                    spans.push(label(" ", theme));
+                }
+                let color = load_color(load, cores, theme);
+                spans.push(value(Some(format!("{load:.2}")), color, theme));
+            }
+        }
+        None => spans.push(label("—", theme)),
     }
     // The package fan lives on the controller, not on the APU's own sensors.
     if let Some(fan) = system_fan_text(fan_rpm) {
@@ -234,7 +242,10 @@ fn load_color(load: f64, cores: usize, theme: &Theme) -> Color {
     }
 }
 
-fn available_color(available: u64, total: u64, theme: &Theme) -> Color {
+fn available_color(available: Option<u64>, total: Option<u64>, theme: &Theme) -> Color {
+    let (Some(available), Some(total)) = (available, total) else {
+        return theme.clock();
+    };
     let percent = available as f64 * 100.0 / total.max(1) as f64;
     if percent > 10.0 {
         theme.clock()
@@ -258,13 +269,12 @@ fn pressure_color(percent: f64, theme: &Theme) -> Color {
 }
 
 /// Available RAM, highlighted like the clock, then RAM used by zram, stall
-/// time, and swap traffic. The rates
-/// come last because their width changes most.
+/// time, and swap traffic. The rates come last because their width changes most.
 fn memory_activity(mem: &SystemMem, theme: &Theme) -> Vec<Span<'static>> {
     let activity = &mem.activity;
     let available = mem
-        .known
-        .then(|| fmt_bytes(mem.mem_avail_kb.saturating_mul(1024)));
+        .mem_avail_kb
+        .map(|kib| fmt_bytes(kib.saturating_mul(1024)));
     let mut spans = vec![
         label(" avail ", theme),
         value(
@@ -273,7 +283,7 @@ fn memory_activity(mem: &SystemMem, theme: &Theme) -> Vec<Span<'static>> {
             theme,
         ),
     ];
-    let swap = mem.swap_total_kb > 0;
+    let swap = mem.swap_total_kb.is_some_and(|total| total > 0);
     if let Some(ram) = activity.zram_bytes.filter(|_| swap) {
         spans.push(label("  zram ", theme));
         spans.push(value(Some(fmt_bytes(ram)), theme.main_fg(), theme));
@@ -302,8 +312,11 @@ fn memory_activity(mem: &SystemMem, theme: &Theme) -> Vec<Span<'static>> {
     spans
 }
 
-fn fmt_gb(gb: f64) -> String {
-    format!("{gb:.1}G")
+fn fmt_gb(kib: Option<u64>, decimals: usize) -> String {
+    kib.map_or_else(
+        || "—".into(),
+        |kib| format!("{:.decimals$}G", kib as f64 / 1_048_576.0),
+    )
 }
 
 /// Fan report for the CPU stats row: the speed the tachometer measures. A
@@ -344,10 +357,9 @@ mod tests {
 
     fn busy_memory() -> SystemMem {
         SystemMem {
-            known: true,
-            mem_total_kb: 125 << 20,
-            mem_avail_kb: 15 << 20,
-            swap_total_kb: 1,
+            mem_total_kb: Some(125 << 20),
+            mem_avail_kb: Some(15 << 20),
+            swap_total_kb: Some(1),
             activity: MemoryActivity {
                 pressure: Some(1.25),
                 swap_rate: Some(SwapRate {
@@ -385,7 +397,7 @@ mod tests {
             " avail 15.0G  zram 19.0G  pressure 1.2%  swap in 3M/s out 340K/s"
         );
 
-        memory.mem_avail_kb = 125 << 20;
+        memory.mem_avail_kb = Some(125 << 20);
         memory.activity.zram_bytes = Some(120 * GIB);
         memory.activity.pressure = Some(100.0);
         memory.activity.swap_rate = Some(SwapRate {
@@ -398,7 +410,7 @@ mod tests {
     #[test]
     fn unknown_memory_activity_is_not_zero() {
         let memory = SystemMem {
-            swap_total_kb: 1,
+            swap_total_kb: Some(1),
             ..SystemMem::default()
         };
         assert_eq!(
@@ -410,7 +422,13 @@ mod tests {
     #[test]
     fn swap_rates_are_hidden_without_swap() {
         assert_eq!(
-            text(&memory_activity(&SystemMem::default(), &theme())),
+            text(&memory_activity(
+                &SystemMem {
+                    swap_total_kb: Some(0),
+                    ..SystemMem::default()
+                },
+                &theme()
+            )),
             " avail —  pressure —"
         );
     }
@@ -431,7 +449,7 @@ mod tests {
         assert_eq!(color(&idle, "0K/s"), theme.label());
         assert_eq!(color(&idle, "3M/s"), theme.main_fg());
 
-        memory.mem_avail_kb = 5 << 20;
+        memory.mem_avail_kb = Some(5 << 20);
         memory.activity.pressure = Some(25.0);
         let stalled = memory_activity(&memory, &theme);
         assert_eq!(color(&stalled, "5.0G"), theme.critical());
@@ -447,9 +465,7 @@ mod tests {
             power_watts: None,
         };
         let memory = SystemMem {
-            load1: 40.0,
-            load5: 7.11,
-            load15: 6.69,
+            load: Some([40.0, 7.11, 6.69]),
             ..SystemMem::default()
         };
         let spans = stats(&sensors, &memory, 32, Some(1002), &theme);
@@ -483,7 +499,7 @@ mod tests {
             (5, theme.critical()),
         ] {
             assert_eq!(
-                available_color(available, 100, &theme),
+                available_color(Some(available), Some(100), &theme),
                 expected,
                 "{available}"
             );
@@ -508,7 +524,8 @@ mod tests {
 
     #[test]
     fn gigabyte_formatting_uses_one_decimal_place() {
-        assert_eq!(fmt_gb(1.25), "1.2G");
+        assert_eq!(fmt_gb(Some(5 << 18), 1), "1.2G");
+        assert_eq!(fmt_gb(None, 1), "—");
     }
 
     #[test]

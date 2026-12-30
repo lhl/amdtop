@@ -16,7 +16,7 @@ amdtop --json --interval 1 --count 60 > run.ndjson
 | `--interval SECONDS` | time between `--json` samples, 0.5 to 3600 (default 1) |
 | `--count N` | number of `--json` objects (default 1) |
 | `--all` | include processes that do not use the GPU |
-| `--no-processes` | leave out processes |
+| `--no-processes` | leave out processes, including NPU clients |
 | `--detail` | add `uid`, `threads` and `command` to processes |
 
 Command lines can contain secrets. They are only included with `--detail`.
@@ -62,7 +62,7 @@ readings; amdtop does not wake a sleeping one. Without a GPU, `gpus` is `[]`.
 ### `npu`
 
 `utilization_source` is `fdinfo` or `gpu_metrics`. `clients` is `null` when the
-driver does not report them.
+driver does not report them and absent with `--no-processes`.
 
 ### `processes`
 

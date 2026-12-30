@@ -12,13 +12,14 @@ use libamdgpu_top::AMDGPU::{ASIC_NAME, MetricsInfo};
 use libamdgpu_top::app::{AppAmdgpuTop, AppOption};
 use libamdgpu_top::{DevicePath, GetNpuMetrics, stat};
 
+use crate::clients::drop_closed;
 use crate::config::{self, CollapseState};
 use crate::cpu::{CpuSampler, SystemMem, cpu_model};
 use crate::history::History;
 use crate::processes::{Client, Column, Engines, GpuClient, Process, ProcessSampler};
 use crate::scroll::Scroll;
 use crate::system_fan::SystemFan;
-use crate::theme::{DEFAULT_THEME, Theme};
+use crate::theme::{DEFAULT_THEME, Theme, theme_dirs};
 
 const HISTORY_CAPACITY: usize = 80;
 const PROCESS_INDEX_REFRESH_SECS: u64 = 5;
@@ -181,16 +182,16 @@ impl App {
             .as_deref()
             .and_then(|path| CollapseState::load_from(path).ok())
             .unwrap_or_default();
-        Self::new(discover_devices(), state, state_path)
+        Self::new(discover_devices(), state, state_path, &theme_dirs())
     }
 
-    /// Ignores and never writes the user's settings.
+    /// Leaves the user's settings and themes alone.
     pub fn for_snapshot(all_processes: bool) -> Self {
         let state = CollapseState {
             all_processes,
             ..CollapseState::default()
         };
-        Self::new(discover_devices(), state, None)
+        Self::new(discover_devices(), state, None, &[])
     }
 
     /// An app with no devices that does not touch the user's settings.
@@ -201,13 +202,14 @@ impl App {
             process_device_paths: Vec::new(),
             npu_info: None,
         };
-        Self::new(devices, CollapseState::default(), state_path)
+        Self::new(devices, CollapseState::default(), state_path, &[])
     }
 
     fn new(
         devices: DiscoveredDevices,
         collapse: CollapseState,
         state_path: Option<PathBuf>,
+        theme_dirs: &[PathBuf],
     ) -> Self {
         let DiscoveredDevices {
             gpus,
@@ -222,7 +224,7 @@ impl App {
         } else {
             collapse.theme.clone()
         };
-        let theme = Theme::load(&theme_name);
+        let theme = Theme::load_from(&theme_name, theme_dirs);
         let block_style = collapse.block_style % crate::gauge::BLOCK_STYLES.len();
 
         Self {
@@ -244,7 +246,7 @@ impl App {
             has_npu,
             theme,
             theme_name,
-            themes: Theme::list_available(),
+            themes: Theme::list_available_from(theme_dirs),
             block_style,
             cpu_model: cpu_model(),
             process_scroll: Scroll::default(),
@@ -441,14 +443,15 @@ impl App {
         for gpu in &mut self.gpus {
             device_activated |= gpu.try_activate();
             if let Some(app) = gpu.app.as_mut() {
-                let previous: HashSet<i32> =
-                    app.stat.fdinfo.pre_proc_usage_map.keys().copied().collect();
-                let previous_npu = app
-                    .stat
-                    .xdna_fdinfo
-                    .pre_proc_usage_map
-                    .keys()
-                    .copied()
+                drop_closed_clients(app);
+                // No client IDs means that nothing could be read.
+                let previous = (app.stat.fdinfo.proc_usage.iter())
+                    .filter(|client| client.ids_count > 0)
+                    .map(|client| client.pid)
+                    .collect();
+                let previous_npu = (app.stat.xdna_fdinfo.proc_usage.iter())
+                    .filter(|client| client.ids_count > 0)
+                    .map(|client| client.pid)
                     .collect();
                 // The backend sets this only when it read fdinfo.
                 app.stat.fdinfo.interval = Duration::ZERO;
@@ -529,21 +532,25 @@ impl App {
         let clients = self.gpus.iter().enumerate().filter_map(|(index, gpu)| {
             let usage = &gpu.app.as_ref()?.stat.fdinfo.proc_usage;
             let pci = gpu.device_path.pci.to_string();
-            Some(usage.iter().map(move |process| Client {
-                pid: process.pid,
-                name: process.name.clone(),
-                usage: GpuClient {
-                    gpu: index,
-                    pci: pci.clone(),
-                    vram_kib: process.usage.vram_usage,
-                    gtt_kib: process.usage.gtt_usage,
-                    gtt_change_kib: None,
-                    engines: gpu.measured_pids.contains(&process.pid).then_some(Engines {
-                        gfx: process.usage.gfx,
-                        compute: process.usage.compute,
-                        dma: process.usage.dma,
-                    }),
-                },
+            Some(usage.iter().map(move |process| {
+                let readable = process.ids_count > 0;
+                let measured = readable && gpu.measured_pids.contains(&process.pid);
+                Client {
+                    pid: process.pid,
+                    name: process.name.clone(),
+                    usage: GpuClient {
+                        gpu: index,
+                        pci: pci.clone(),
+                        vram_kib: readable.then_some(process.usage.vram_usage),
+                        gtt_kib: readable.then_some(process.usage.gtt_usage),
+                        gtt_change_kib: None,
+                        engines: measured.then_some(Engines {
+                            gfx: process.usage.gfx,
+                            compute: process.usage.compute,
+                            dma: process.usage.dma,
+                        }),
+                    },
+                }
             }))
         });
         self.processes = self.process_sampler.sample(
@@ -611,6 +618,19 @@ impl App {
             Section::Npu => self.collapse.npu,
             Section::Processes => self.collapse.processes,
         }
+    }
+}
+
+fn drop_closed_clients(app: &AppAmdgpuTop) {
+    let proc = Path::new("/proc");
+    if let Ok(mut index) = app.stat.arc_proc_index.lock() {
+        let device = &app.device_path;
+        drop_closed(proc, &mut index, &[&device.render, &device.card]);
+    }
+    if let Some(device) = &app.xdna_device_path
+        && let Ok(mut index) = app.stat.arc_xdna_proc_index.lock()
+    {
+        drop_closed(proc, &mut index, &[&device.accel]);
     }
 }
 

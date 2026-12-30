@@ -10,8 +10,10 @@ const CHANGE_WINDOW: Duration = Duration::from_secs(60);
 /// Older samples (after a pause or a long interval) are not a 60-second
 /// baseline.
 const MAX_BASELINE_AGE: Duration = Duration::from_secs(75);
-/// CPU% over a shorter time is mostly noise, so the last value is kept.
-const MIN_CPU_INTERVAL: Duration = Duration::from_millis(500);
+/// Switching views resamples at once. CPU% over so short a time is noise, so the
+/// last value is kept. Well below the shortest sampling interval (0.5 s), which
+/// varies with the time spent reading GPUs.
+const MIN_CPU_INTERVAL: Duration = Duration::from_millis(200);
 /// Limits history to 150 samples per value.
 const MIN_HISTORY_INTERVAL: Duration = Duration::from_millis(500);
 
@@ -28,8 +30,9 @@ pub struct Engines {
 pub struct GpuClient {
     pub gpu: usize,
     pub pci: String,
-    pub vram_kib: u64,
-    pub gtt_kib: u64,
+    /// `None` when the client cannot be read.
+    pub vram_kib: Option<u64>,
+    pub gtt_kib: Option<u64>,
     pub gtt_change_kib: Option<i64>,
     /// `None` until two readings are available.
     pub engines: Option<Engines>,
@@ -230,7 +233,7 @@ impl ProcessSampler {
                     let mut old_gtt = std::mem::take(&mut tracked.gtt);
                     for usage in &mut process.gpus {
                         let mut trend = old_gtt.remove(&usage.pci).unwrap_or_default();
-                        usage.gtt_change_kib = trend.push(now, usage.gtt_kib);
+                        usage.gtt_change_kib = usage.gtt_kib.and_then(|gtt| trend.push(now, gtt));
                         tracked.gtt.insert(usage.pci.clone(), trend);
                     }
                     self.tracked.insert(key, tracked);
@@ -376,8 +379,12 @@ mod tests {
         }
 
         fn sample(&mut self, seconds: u64, all: bool, clients: Vec<Client>) -> Vec<Process> {
-            let now = self.start + Duration::from_secs(seconds);
-            self.sampler.sample(&self.root, now, HZ, all, clients)
+            self.sample_at(Duration::from_secs(seconds), all, clients)
+        }
+
+        fn sample_at(&mut self, at: Duration, all: bool, clients: Vec<Client>) -> Vec<Process> {
+            self.sampler
+                .sample(&self.root, self.start + at, HZ, all, clients)
         }
     }
 
@@ -394,8 +401,8 @@ mod tests {
             usage: GpuClient {
                 gpu: usize::from(pci == GPU_B),
                 pci: pci.into(),
-                vram_kib: 5,
-                gtt_kib,
+                vram_kib: Some(5),
+                gtt_kib: Some(gtt_kib),
                 gtt_change_kib: None,
                 engines: Some(Engines::default()),
             },
@@ -452,6 +459,40 @@ mod tests {
         // An immediate resample keeps the last value.
         assert_eq!(proc.sample(2, true, vec![])[0].cpu_percent, Some(150.0));
         assert_eq!(proc.sample(3, true, vec![])[0].cpu_percent, Some(0.0));
+    }
+
+    #[test]
+    fn cpu_percent_survives_jitter_at_the_shortest_interval() {
+        let mut proc = FakeProc::new("jitter");
+        let mut at = Duration::ZERO;
+        let mut ticks = 0;
+        proc.process(20, "server", 1, ticks, 200);
+        proc.sample_at(at, true, vec![]);
+        for milliseconds in [499, 450, 560, 300] {
+            at += Duration::from_millis(milliseconds);
+            // One full CPU, in whole 10 ms ticks.
+            ticks += milliseconds / 10;
+            proc.process(20, "server", 1, ticks, 200);
+            let percent = proc.sample_at(at, true, vec![])[0].cpu_percent;
+            assert!(
+                percent.is_some_and(|percent| (97.0..=100.0).contains(&percent)),
+                "{milliseconds} ms: {percent:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unreadable_client_is_unknown_and_keeps_its_history() {
+        let mut proc = FakeProc::new("unreadable");
+        proc.process(10, "gpu-app", 1, 0, 1000);
+        proc.sample(0, false, vec![client(10, GPU_A, 900)]);
+        let mut unreadable = client(10, GPU_A, 0);
+        unreadable.usage.gtt_kib = None;
+        let rows = proc.sample(30, false, vec![unreadable]);
+        assert_eq!(rows[0].gpus[0].gtt_kib, None);
+        assert_eq!(rows[0].gpus[0].gtt_change_kib, None);
+        let rows = proc.sample(60, false, vec![client(10, GPU_A, 950)]);
+        assert_eq!(rows[0].gpus[0].gtt_change_kib, Some(50));
     }
 
     #[test]

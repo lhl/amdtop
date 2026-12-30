@@ -20,6 +20,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   severity.
 - Exit with status 2 for invalid options.
 
+### Fixed
+
+- Remove processes as soon as they close the GPU or NPU, instead of showing
+  zero memory for up to five seconds.
+- Show memory and load as `—` when they cannot be read.
+
 ## [0.3.1] - 2026-12-30
 
 ### Added

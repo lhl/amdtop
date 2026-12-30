@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::path::Path;
 use std::time::Instant;
 
 use crate::memory::MemoryActivity;
@@ -134,111 +135,82 @@ pub fn cpu_model() -> String {
     "CPU".to_string()
 }
 
+/// `None` when a file or field cannot be read.
+#[derive(Default)]
 pub struct SystemMem {
-    /// Whether `/proc/meminfo` and `/proc/loadavg` were read.
-    pub known: bool,
-    pub mem_total_kb: u64,
-    pub mem_avail_kb: u64,
-    pub swap_total_kb: u64,
-    pub swap_free_kb: u64,
+    pub mem_total_kb: Option<u64>,
+    pub mem_avail_kb: Option<u64>,
+    pub swap_total_kb: Option<u64>,
+    pub swap_free_kb: Option<u64>,
     pub shared_kb: Option<u64>,
     pub cached_kb: Option<u64>,
     pub dirty_kb: Option<u64>,
-    pub load1: f64,
-    pub load5: f64,
-    pub load15: f64,
+    /// Over 1, 5, and 15 minutes.
+    pub load: Option<[f64; 3]>,
     pub activity: MemoryActivity,
-}
-
-impl Default for SystemMem {
-    fn default() -> Self {
-        Self {
-            known: false,
-            mem_total_kb: 1,
-            mem_avail_kb: 1,
-            swap_total_kb: 0,
-            swap_free_kb: 0,
-            shared_kb: None,
-            cached_kb: None,
-            dirty_kb: None,
-            load1: 0.0,
-            load5: 0.0,
-            load15: 0.0,
-            activity: MemoryActivity::default(),
-        }
-    }
 }
 
 impl SystemMem {
     pub fn tick(&mut self) {
-        let meminfo = fs::read_to_string("/proc/meminfo");
-        let loadavg = fs::read_to_string("/proc/loadavg");
-        self.known = meminfo.is_ok() && loadavg.is_ok();
-        self.update_meminfo(&meminfo.unwrap_or_default());
-        self.update_loadavg(&loadavg.unwrap_or_default());
+        self.read(Path::new("/proc"));
         self.activity.tick();
     }
 
+    fn read(&mut self, proc: &Path) {
+        let text = |name: &str| fs::read_to_string(proc.join(name)).unwrap_or_default();
+        self.update_meminfo(&text("meminfo"));
+        self.load = parse_loadavg(&text("loadavg"));
+    }
+
     fn update_meminfo(&mut self, contents: &str) {
-        for line in contents.lines() {
-            let mut fields = line.split_whitespace();
-            let Some(key) = fields.next() else { continue };
-            let Some(value) = fields.next().and_then(|value| value.parse::<u64>().ok()) else {
-                continue;
-            };
-            match key {
-                "MemTotal:" => self.mem_total_kb = value,
-                "MemAvailable:" => self.mem_avail_kb = value,
-                "SwapTotal:" => self.swap_total_kb = value,
-                "SwapFree:" => self.swap_free_kb = value,
-                "Shmem:" => self.shared_kb = Some(value),
-                "Cached:" => self.cached_kb = Some(value),
-                "Dirty:" => self.dirty_kb = Some(value),
-                _ => {}
-            }
-        }
+        let field = |name: &str| {
+            contents.lines().find_map(|line| {
+                let (key, value) = line.split_once(':')?;
+                (key == name).then(|| value.split_whitespace().next()?.parse().ok())?
+            })
+        };
+        self.mem_total_kb = field("MemTotal");
+        self.mem_avail_kb = field("MemAvailable");
+        self.swap_total_kb = field("SwapTotal");
+        self.swap_free_kb = field("SwapFree");
+        self.shared_kb = field("Shmem");
+        self.cached_kb = field("Cached");
+        self.dirty_kb = field("Dirty");
     }
 
-    fn update_loadavg(&mut self, contents: &str) {
-        let mut fields = contents.split_whitespace();
-        let values = (
-            fields.next().and_then(|value| value.parse().ok()),
-            fields.next().and_then(|value| value.parse().ok()),
-            fields.next().and_then(|value| value.parse().ok()),
-        );
-        if let (Some(load1), Some(load5), Some(load15)) = values {
-            (self.load1, self.load5, self.load15) = (load1, load5, load15);
-        }
+    pub fn mem_used_kb(&self) -> Option<u64> {
+        Some(self.mem_total_kb?.saturating_sub(self.mem_avail_kb?))
     }
 
-    pub fn mem_used_pct(&self) -> f64 {
-        let total = self.mem_total_kb.max(1);
-        ((1.0 - self.mem_avail_kb as f64 / total as f64) * 100.0).clamp(0.0, 100.0)
+    pub fn swap_used_kb(&self) -> Option<u64> {
+        Some(self.swap_total_kb?.saturating_sub(self.swap_free_kb?))
     }
-    pub fn swap_used_pct(&self) -> f64 {
-        if self.swap_total_kb == 0 {
-            0.0
-        } else {
-            ((1.0 - self.swap_free_kb as f64 / self.swap_total_kb as f64) * 100.0).clamp(0.0, 100.0)
-        }
+
+    pub fn mem_used_pct(&self) -> Option<f64> {
+        Some(percent(self.mem_used_kb()?, self.mem_total_kb?))
     }
-    pub fn mem_used_gb(&self) -> f64 {
-        (self.mem_total_kb.saturating_sub(self.mem_avail_kb)) as f64 / 1_048_576.0
+
+    pub fn swap_used_pct(&self) -> Option<f64> {
+        Some(percent(self.swap_used_kb()?, self.swap_total_kb?))
     }
-    pub fn mem_total_gb(&self) -> f64 {
-        self.mem_total_kb as f64 / 1_048_576.0
+}
+
+fn percent(used: u64, total: u64) -> f64 {
+    if total == 0 {
+        0.0
+    } else {
+        used as f64 / total as f64 * 100.0
     }
-    pub fn swap_used_gb(&self) -> f64 {
-        (self.swap_total_kb.saturating_sub(self.swap_free_kb)) as f64 / 1_048_576.0
-    }
-    pub fn swap_total_gb(&self) -> f64 {
-        self.swap_total_kb as f64 / 1_048_576.0
-    }
+}
+
+fn parse_loadavg(contents: &str) -> Option<[f64; 3]> {
+    let mut fields = contents.split_whitespace().map(|value| value.parse().ok());
+    Some([fields.next()??, fields.next()??, fields.next()??])
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Core, CpuSampler, SystemMem, parse_cpu_line};
+    use super::{Core, CpuSampler, SystemMem, parse_cpu_line, parse_loadavg};
 
     #[test]
     fn cores_keep_their_ids_when_one_goes_offline() {
@@ -284,46 +256,66 @@ mod tests {
              SwapTotal: 524288 kB\nSwapFree: 131072 kB\nIgnored: 99 kB\n\
              Cached: 7 kB\nShmem: 5 kB\nDirty: 3 kB\n",
         );
-        memory.update_loadavg("1.25 2.50 3.75 1/100 123\n");
 
-        assert_eq!(memory.mem_total_kb, 1_048_576);
-        assert_eq!(memory.mem_avail_kb, 262_144);
-        assert_eq!(memory.swap_total_kb, 524_288);
-        assert_eq!(memory.swap_free_kb, 131_072);
+        assert_eq!(memory.mem_total_kb, Some(1_048_576));
+        assert_eq!(memory.mem_avail_kb, Some(262_144));
+        assert_eq!(memory.swap_total_kb, Some(524_288));
+        assert_eq!(memory.swap_free_kb, Some(131_072));
         assert_eq!(
             (memory.cached_kb, memory.shared_kb, memory.dirty_kb),
             (Some(7), Some(5), Some(3))
         );
-        assert_eq!(
-            (memory.load1, memory.load5, memory.load15),
-            (1.25, 2.5, 3.75)
-        );
-        assert_eq!(memory.mem_used_pct(), 75.0);
-        assert_eq!(memory.swap_used_pct(), 75.0);
+        assert_eq!(memory.mem_used_pct(), Some(75.0));
+        assert_eq!(memory.swap_used_pct(), Some(75.0));
     }
 
     #[test]
-    fn malformed_load_average_preserves_previous_values() {
-        let mut memory = SystemMem {
-            load1: 1.0,
-            load5: 2.0,
-            load15: 3.0,
-            ..SystemMem::default()
+    fn load_averages_need_all_three_values() {
+        assert_eq!(
+            parse_loadavg("1.25 2.50 3.75 1/100 123\n"),
+            Some([1.25, 2.5, 3.75])
+        );
+        assert_eq!(parse_loadavg("invalid 4.0 5.0"), None);
+        assert_eq!(parse_loadavg("1.0 2.0"), None);
+    }
+
+    #[test]
+    fn missing_memory_readings_are_unknown_and_independent() {
+        let proc = std::env::temp_dir().join(format!("amdtop-mem-{}", std::process::id()));
+        std::fs::create_dir_all(&proc).expect("create fixture");
+        let write = |name: &str, text: &str| {
+            std::fs::write(proc.join(name), text).expect("write fixture");
         };
-        memory.update_loadavg("invalid 4.0 5.0");
-        assert_eq!((memory.load1, memory.load5, memory.load15), (1.0, 2.0, 3.0));
+        write(
+            "meminfo",
+            "MemTotal: 2048 kB\nMemAvailable: 512 kB\nSwapTotal: 8 kB\nSwapFree: 8 kB\n",
+        );
+        let mut memory = SystemMem::default();
+        memory.read(&proc);
+        // No loadavg, but memory is known.
+        assert_eq!((memory.load, memory.mem_used_kb()), (None, Some(1536)));
+
+        // A field that goes away does not keep its last value.
+        write("meminfo", "MemTotal: 2048 kB\nMemFree: 9 kB\n");
+        write("loadavg", "1 2 3 1/1 1\n");
+        memory.read(&proc);
+        std::fs::remove_dir_all(&proc).expect("remove fixture");
+        assert_eq!(memory.load, Some([1.0, 2.0, 3.0]));
+        assert_eq!(memory.mem_total_kb, Some(2048));
+        assert_eq!((memory.mem_avail_kb, memory.mem_used_pct()), (None, None));
+        assert_eq!((memory.swap_total_kb, memory.swap_used_pct()), (None, None));
     }
 
     #[test]
     fn memory_percentages_are_bounded() {
         let memory = SystemMem {
-            mem_total_kb: 10,
-            mem_avail_kb: 20,
-            swap_total_kb: 10,
-            swap_free_kb: 20,
+            mem_total_kb: Some(10),
+            mem_avail_kb: Some(20),
+            swap_total_kb: Some(10),
+            swap_free_kb: Some(20),
             ..SystemMem::default()
         };
-        assert_eq!(memory.mem_used_pct(), 0.0);
-        assert_eq!(memory.swap_used_pct(), 0.0);
+        assert_eq!(memory.mem_used_pct(), Some(0.0));
+        assert_eq!(memory.swap_used_pct(), Some(0.0));
     }
 }
