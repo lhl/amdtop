@@ -11,19 +11,29 @@ use crate::theme::SectionBox;
 
 use super::section_block;
 
-pub(super) fn draw(f: &mut Frame, area: Rect, app: &App) {
-    let block = section_block(app, Section::Processes, "PROCESSES", SectionBox::Proc);
+pub(super) fn draw(f: &mut Frame, area: Rect, app: &mut App) {
+    let total: usize = app
+        .active_apps()
+        .map(|a| a.stat.fdinfo.proc_usage.len())
+        .sum();
+    // Borders and the header take three rows.
+    let page = usize::from(area.height.saturating_sub(3));
+    let first = app.process_scroll.fit(total, page);
+    let app = &*app;
+
+    let title = if app.is_collapsed(Section::Processes) {
+        "PROCESSES".to_string()
+    } else {
+        process_title(first, page, total)
+    };
+    let block = section_block(app, Section::Processes, &title, SectionBox::Proc);
     let inner = block.inner(area);
     f.render_widget(block, area);
 
     if app.is_collapsed(Section::Processes) {
-        let n: usize = app
-            .active_apps()
-            .map(|a| a.stat.fdinfo.proc_usage.len())
-            .sum();
         f.render_widget(
             Paragraph::new(Line::from(Span::styled(
-                format!(" {n} processes "),
+                format!(" {total} processes "),
                 Style::default().fg(app.theme.graph_text()),
             ))),
             inner,
@@ -57,6 +67,8 @@ pub(super) fn draw(f: &mut Frame, area: Rect, app: &App) {
             ])
             .style(Style::default().fg(app.theme.process().sample(gpu_activity / 100.0)))
         })
+        .skip(first)
+        .take(page)
         .collect();
     let table = Table::new(
         table_rows,
@@ -188,6 +200,14 @@ impl Ord for SortValue {
     }
 }
 
+fn process_title(first: usize, page: usize, total: usize) -> String {
+    if total <= page {
+        return "PROCESSES".to_string();
+    }
+    let last = (first + page).min(total);
+    format!("PROCESSES {}-{last}/{total}", first + 1)
+}
+
 fn fmt_kib(kib: Option<u64>) -> String {
     const KIB_PER_MIB: u64 = 1 << 10;
     const KIB_PER_GIB: u64 = 1 << 20;
@@ -204,7 +224,7 @@ fn fmt_kib(kib: Option<u64>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{ProcessRow, fmt_kib, header_cells, sort_process_rows};
+    use super::{ProcessRow, fmt_kib, header_cells, process_title, sort_process_rows};
 
     fn test_row(pid: i32, vram_kib: u64, name: &str, rss_kb: Option<u64>) -> ProcessRow {
         ProcessRow {
@@ -223,6 +243,13 @@ mod tests {
 
     fn pids(rows: &[ProcessRow]) -> Vec<i32> {
         rows.iter().map(|row| row.pid).collect()
+    }
+
+    #[test]
+    fn title_shows_the_visible_range_only_when_rows_are_hidden() {
+        assert_eq!(process_title(0, 10, 10), "PROCESSES");
+        assert_eq!(process_title(0, 10, 30), "PROCESSES 1-10/30");
+        assert_eq!(process_title(25, 10, 30), "PROCESSES 26-30/30");
     }
 
     #[test]

@@ -27,6 +27,9 @@ pub struct CollapseState {
     /// Persisted process-table sort direction (true = descending).
     #[serde(default)]
     pub process_sort_desc: bool,
+    /// Use the terminal background instead of the theme's.
+    #[serde(default)]
+    pub transparent: bool,
 }
 
 fn state_path() -> Option<PathBuf> {
@@ -115,6 +118,7 @@ mod tests {
         assert_eq!(state.block_style, 0);
         assert_eq!(state.process_sort_key, 0);
         assert!(!state.process_sort_desc);
+        assert!(!state.transparent);
     }
 
     #[test]
@@ -128,6 +132,7 @@ mod tests {
             block_style: 2,
             process_sort_key: 4,
             process_sort_desc: true,
+            transparent: true,
         };
 
         let json = serde_json::to_string(&state).expect("serialize state");

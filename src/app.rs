@@ -7,12 +7,15 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::Duration;
 
+use libamdgpu_top::AMDGPU::ASIC_NAME;
 use libamdgpu_top::app::{AppAmdgpuTop, AppOption};
-use libamdgpu_top::{DevicePath, stat};
+use libamdgpu_top::{DevicePath, GetNpuMetrics, stat};
 
 use crate::config::CollapseState;
 use crate::cpu::{CpuSampler, SystemMem, cpu_model};
 use crate::history::History;
+use crate::scroll::Scroll;
+use crate::system_fan::SystemFan;
 use crate::theme::{DEFAULT_THEME, Theme};
 
 const HISTORY_CAPACITY: usize = 80;
@@ -79,6 +82,8 @@ pub struct App {
     pub hist_npu: History,
     pub hist_cores: Vec<History>, // per logical CPU
     pub npu_info: Option<NpuInfo>,
+    pub npu_telemetry: NpuTelemetry,
+    pub npu_firmware: Option<NpuFirmware>,
     pub has_npu: bool,
     pub theme: Theme,
     pub theme_name: String,
@@ -87,6 +92,11 @@ pub struct App {
     pub process_sort_key: usize,
     pub process_sort_desc: bool,
     pub cpu_model: String,
+    pub process_scroll: Scroll,
+    pub show_help: bool,
+    /// Platform fan: APUs cool through the controller, not a GPU tachometer.
+    system_fan: Option<SystemFan>,
+    pub system_fan_rpm: Option<u32>,
     process_index_sender: Sender<Vec<DevicePath>>,
 }
 
@@ -96,12 +106,52 @@ pub struct NpuInfo {
     pub bdf: String,
     pub fw_version: Option<String>,
     pub fdinfo_supported: bool,
+    /// Whether the driver's fdinfo carries a busy-time counter that
+    /// libamdgpu_top can parse. In-tree amdxdna (Linux 7.x) reports memory
+    /// only; AMD's staging tree uses an engine key the parser does not know.
+    pub engine_counter: bool,
+}
+
+/// Where the device-level NPU utilization comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NpuTelemetry {
+    /// Sum of per-context `drm-engine-*` busy time from amdxdna fdinfo.
+    Fdinfo,
+    /// `average_ipu_activity` from the APU's `gpu_metrics` table.
+    Firmware,
+    Unavailable,
+}
+
+/// NPU clock and power from the APU's `gpu_metrics` table.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NpuFirmware {
+    pub clock_mhz: u16,
+    pub power_w: f64,
 }
 
 struct DiscoveredDevices {
     gpus: Vec<GpuDevice>,
     process_device_paths: Vec<DevicePath>,
     npu_info: Option<NpuInfo>,
+}
+
+/// `libamdgpu_top` 0.11.5 divides Steam Deck activity by 100, but current
+/// firmware already reports whole percent. The sysfs values are correct.
+/// Limited to Van Gogh because Raven's `gpu_busy_percent` can stick at 100%.
+fn corrected_activity(
+    asic: ASIC_NAME,
+    backend: stat::GpuActivity,
+    read_sysfs: impl FnOnce() -> stat::GpuActivity,
+) -> stat::GpuActivity {
+    if asic != ASIC_NAME::CHIP_VANGOGH {
+        return backend;
+    }
+    let sysfs = read_sysfs();
+    stat::GpuActivity {
+        gfx: sysfs.gfx.or(backend.gfx),
+        umc: sysfs.umc.or(backend.umc),
+        media: sysfs.media.or(backend.media),
+    }
 }
 
 impl App {
@@ -136,6 +186,8 @@ impl App {
             hist_npu: History::new(HISTORY_CAPACITY),
             hist_cores: Vec::new(),
             npu_info,
+            npu_telemetry: NpuTelemetry::Unavailable,
+            npu_firmware: None,
             has_npu,
             theme,
             theme_name,
@@ -144,6 +196,10 @@ impl App {
             process_sort_key,
             process_sort_desc,
             cpu_model: cpu_model(),
+            process_scroll: Scroll::default(),
+            show_help: false,
+            system_fan: SystemFan::discover(),
+            system_fan_rpm: None,
             process_index_sender,
         }
     }
@@ -181,6 +237,8 @@ impl App {
         if !same_npu_device(self.npu_info.as_ref(), npu_info.as_ref()) {
             self.hist_npu = History::new(HISTORY_CAPACITY);
         }
+        // A rebound or newly attached device can bring a different fan sensor.
+        self.system_fan = SystemFan::discover();
         self.npu_info = npu_info;
         self.has_npu = self.npu_info.is_some();
         let _ = self.process_index_sender.send(process_device_paths);
@@ -215,6 +273,11 @@ impl App {
             (self.block_style + len - 1) % len
         };
         self.collapse.block_style = self.block_style;
+        self.save_state()
+    }
+
+    pub fn toggle_background(&mut self) -> std::io::Result<()> {
+        self.collapse.transparent = !self.collapse.transparent;
         self.save_state()
     }
 
@@ -254,8 +317,14 @@ impl App {
             device_activated |= gpu.try_activate();
             if let Some(app) = gpu.app.as_mut() {
                 app.update(interval);
+                app.stat.activity = corrected_activity(
+                    app.device_info.asic_name,
+                    app.stat.activity.clone(),
+                    || stat::GpuActivity::get_from_sysfs(&app.device_path.sysfs_path),
+                );
             }
         }
+        self.system_fan_rpm = self.system_fan.as_ref().and_then(SystemFan::read_rpm);
         send_process_targets_after_activation(&self.process_index_sender, device_activated, || {
             process_device_paths(&self.gpus)
         });
@@ -285,18 +354,35 @@ impl App {
             if let Some(app) = gpu.app.as_ref() {
                 let gfx = app.stat.activity.gfx.unwrap_or(0) as u64;
                 gpu.hist_gpu.push(gfx);
-                let memory = gpu_mem_info(app);
+                let memory = GpuMemory::from_app(app).fullest();
                 gpu.hist_mem.push(memory.percent.round() as u64);
             }
         }
 
-        // NPU aggregate (sum of per-context npu%, clamped)
+        // NPU aggregate: per-context fdinfo busy time when the driver reports
+        // it, otherwise the firmware's own activity counters.
         let npu_sum = self
             .active_apps()
             .flat_map(|app| &app.stat.xdna_fdinfo.proc_usage)
             .map(|process| process.usage.npu.max(0))
             .sum::<i64>();
-        self.hist_npu.push(npu_sum.clamp(0, 100) as u64);
+        let firmware = self
+            .active_apps()
+            .find_map(|app| app.stat.metrics.as_ref()?.get_npu_metrics());
+        let engine_counter = self.npu_info.as_ref().is_some_and(|n| n.engine_counter);
+        let (busy, telemetry) = npu_busy(
+            engine_counter,
+            npu_sum,
+            firmware.as_ref().map(|m| m.npu_busy.as_slice()),
+        );
+        self.npu_telemetry = telemetry;
+        self.npu_firmware = firmware.map(|m| NpuFirmware {
+            clock_mhz: m.npuclk_freq,
+            power_w: f64::from(m.npu_power) / 1000.0,
+        });
+        if let Some(busy) = busy {
+            self.hist_npu.push(busy);
+        }
     }
 
     fn sample_process_memory(&mut self) {
@@ -513,7 +599,8 @@ fn activate_if_awake<T>(
 fn detect_npu(apps: &[AppAmdgpuTop]) -> Option<NpuInfo> {
     if let Some(info) = apps.iter().find_map(|app| {
         app.xdna_device_path.as_ref().map(|device_path| {
-            NpuInfo::from_device_path(device_path, app.xdna_fw_version.clone(), true)
+            let probe = probe_fdinfo(&device_path.accel);
+            NpuInfo::from_device_path(device_path, app.xdna_fw_version.clone(), true, probe)
         })
     }) {
         return Some(info);
@@ -527,6 +614,7 @@ impl NpuInfo {
         device_path: &DevicePath,
         fw_version: Option<String>,
         fdinfo_supported: bool,
+        probe: FdinfoProbe,
     ) -> Self {
         let name = if device_path.device_name.trim().is_empty() {
             read_trim(device_path.sysfs_path.join("vbnv")).unwrap_or_else(|| "XDNA NPU".to_string())
@@ -540,6 +628,7 @@ impl NpuInfo {
             bdf: device_path.pci.to_string(),
             fw_version,
             fdinfo_supported,
+            engine_counter: probe.engine_counter,
         }
     }
 }
@@ -568,13 +657,14 @@ fn detect_npu_from_sysfs() -> Option<NpuInfo> {
             .unwrap_or("unknown")
             .to_string();
         let fw_version = read_trim(sysfs_path.join("fw_version"));
-        let fdinfo_supported = fdinfo_has_drm_driver(&accel_path);
+        let probe = probe_fdinfo(&accel_path);
 
         return Some(NpuInfo {
             name,
             bdf,
             fw_version,
-            fdinfo_supported,
+            fdinfo_supported: probe.driver,
+            engine_counter: probe.engine_counter,
         });
     }
 
@@ -604,49 +694,134 @@ fn parse_process_rss_kb(status: &str) -> Option<u64> {
     })
 }
 
-fn fdinfo_has_drm_driver(accel_path: &Path) -> bool {
+/// The XDNA fdinfo engine key that libamdgpu_top 0.11.5 parses.
+const XDNA_PARSED_ENGINE_KEY: &str = "drm-engine-npu-amdxdna:";
+
+/// What the accel driver's DRM fdinfo exposes for a client.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct FdinfoProbe {
+    driver: bool,
+    engine_counter: bool,
+}
+
+fn probe_fdinfo(accel_path: &Path) -> FdinfoProbe {
     let Ok(file) = fs::OpenOptions::new()
         .read(true)
         .write(true)
         .open(accel_path)
     else {
-        return false;
+        return FdinfoProbe::default();
     };
     let fd = file.as_raw_fd();
 
     fs::read_to_string(format!("/proc/self/fdinfo/{fd}"))
-        .is_ok_and(|s| s.lines().any(|line| line.starts_with("drm-driver")))
+        .map(|s| parse_fdinfo_probe(&s))
+        .unwrap_or_default()
 }
 
-/// APU-aware memory usage. APUs use the GTT (system RAM) pool; discrete GPUs
-/// use VRAM.
+fn parse_fdinfo_probe(fdinfo: &str) -> FdinfoProbe {
+    FdinfoProbe {
+        driver: fdinfo.lines().any(|line| line.starts_with("drm-driver")),
+        // Driver trees disagree on the engine name. libamdgpu_top 0.11.5 parses
+        // only the legacy `npu-amdxdna` key and reports 0 for the staging
+        // `amdxdna_accel_driver` one, so only the legacy key is usable.
+        engine_counter: fdinfo
+            .lines()
+            .any(|line| line.starts_with(XDNA_PARSED_ENGINE_KEY)),
+    }
+}
+
+/// Device-level NPU busy percent and its source.
+///
+/// fdinfo engine time wins when the driver reports it. Otherwise the busiest
+/// valid `gpu_metrics` IPU column is used (`u16::MAX` marks an unsupported
+/// column). With neither, utilization is unknown rather than 0%.
+fn npu_busy(
+    engine_counter: bool,
+    fdinfo_sum: i64,
+    firmware_columns: Option<&[u16]>,
+) -> (Option<u64>, NpuTelemetry) {
+    if engine_counter {
+        return (Some(fdinfo_sum.clamp(0, 100) as u64), NpuTelemetry::Fdinfo);
+    }
+    match firmware_columns.and_then(|columns| columns.iter().copied().filter(|&b| b <= 100).max()) {
+        Some(busy) => (Some(u64::from(busy)), NpuTelemetry::Firmware),
+        None => (None, NpuTelemetry::Unavailable),
+    }
+}
+
+/// APUs with more dedicated VRAM than this show VRAM and GTT separately.
+const SEPARATE_POOLS_MIN_VRAM: u64 = 1 << 30;
+
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct MemInfo {
+pub struct MemPool {
+    pub label: &'static str,
     pub percent: f64,
     pub used_bytes: u64,
     pub total_bytes: u64,
 }
 
-pub fn gpu_mem_info(app: &AppAmdgpuTop) -> MemInfo {
-    let usage = &app.stat.vram_usage.0;
-    memory_info(
-        app.device_info.is_apu,
-        (usage.vram.heap_usage, usage.vram.usable_heap_size),
-        (usage.gtt.heap_usage, usage.gtt.usable_heap_size),
-    )
+impl MemPool {
+    fn new(label: &'static str, (used_bytes, total_bytes): (u64, u64)) -> Self {
+        let percent = if total_bytes == 0 {
+            0.0
+        } else {
+            (used_bytes as f64 / total_bytes as f64 * 100.0).clamp(0.0, 100.0)
+        };
+        Self {
+            label,
+            percent,
+            used_bytes,
+            total_bytes,
+        }
+    }
 }
 
-fn memory_info(is_apu: bool, vram: (u64, u64), gtt: (u64, u64)) -> MemInfo {
-    let (used_bytes, total_bytes) = if is_apu { gtt } else { vram };
-    let percent = if total_bytes == 0 {
-        0.0
-    } else {
-        (used_bytes as f64 / total_bytes as f64 * 100.0).clamp(0.0, 100.0)
-    };
-    MemInfo {
-        percent,
-        used_bytes,
-        total_bytes,
+/// A combined total would hide a full VRAM pool, so large APU carve-outs are
+/// kept separate from GTT.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GpuMemory {
+    pub primary: MemPool,
+    pub gtt: Option<MemPool>,
+}
+
+impl GpuMemory {
+    pub(crate) fn new(is_apu: bool, vram: (u64, u64), gtt: (u64, u64)) -> Self {
+        if !is_apu {
+            return Self {
+                primary: MemPool::new("MEM", vram),
+                gtt: None,
+            };
+        }
+        if vram.1 > SEPARATE_POOLS_MIN_VRAM {
+            return Self {
+                primary: MemPool::new("VRAM", vram),
+                gtt: Some(MemPool::new("GTT", gtt)),
+            };
+        }
+        Self {
+            primary: MemPool::new(
+                "MEM",
+                (vram.0.saturating_add(gtt.0), vram.1.saturating_add(gtt.1)),
+            ),
+            gtt: None,
+        }
+    }
+
+    pub fn from_app(app: &AppAmdgpuTop) -> Self {
+        let usage = &app.stat.vram_usage.0;
+        Self::new(
+            app.device_info.is_apu,
+            (usage.vram.heap_usage, usage.vram.usable_heap_size),
+            (usage.gtt.heap_usage, usage.gtt.usable_heap_size),
+        )
+    }
+
+    pub fn fullest(&self) -> MemPool {
+        match self.gtt {
+            Some(gtt) if gtt.percent > self.primary.percent => gtt,
+            _ => self.primary,
+        }
     }
 }
 
@@ -654,10 +829,74 @@ fn memory_info(is_apu: bool, vram: (u64, u64), gtt: (u64, u64)) -> MemInfo {
 mod tests {
     use std::sync::mpsc::{self, TryRecvError};
 
+    use libamdgpu_top::AMDGPU::ASIC_NAME;
+    use libamdgpu_top::stat::GpuActivity;
+
     use super::{
-        NpuInfo, activate_if_awake, memory_info, pair_by_key, parse_process_rss_kb,
-        same_npu_device, send_process_targets_after_activation,
+        FdinfoProbe, GpuMemory, NpuInfo, NpuTelemetry, activate_if_awake, corrected_activity,
+        npu_busy, pair_by_key, parse_fdinfo_probe, parse_process_rss_kb, same_npu_device,
+        send_process_targets_after_activation,
     };
+
+    #[test]
+    fn fdinfo_probe_detects_driver_and_engine_counter_separately() {
+        // In-tree amdxdna (Linux 7.x): memory keys only, no busy-time counter.
+        let in_tree = "pos:\t0\ndrm-driver:\tamdxdna_accel_driver\ndrm-client-id:\t31\n\
+                       drm-total-memory:\t6153652 KiB\n";
+        // Legacy and staging drivers use different engine key names.
+        let legacy = "drm-driver:\tamdxdna_accel_driver\ndrm-engine-npu-amdxdna:\t76360 ns\n";
+        let staging = "drm-driver:\tamdxdna_accel_driver\ndrm-engine-amdxdna_accel_driver:\t0 ns\n";
+
+        assert_eq!(
+            parse_fdinfo_probe(in_tree),
+            FdinfoProbe {
+                driver: true,
+                engine_counter: false
+            }
+        );
+        assert!(parse_fdinfo_probe(legacy).engine_counter);
+        // libamdgpu_top 0.11.5 parses only the legacy key and reports 0 for
+        // the staging one, so that counter is not usable; the firmware
+        // fallback must stay in charge.
+        assert!(!parse_fdinfo_probe(staging).engine_counter);
+        assert_eq!(parse_fdinfo_probe("pos:\t0\n"), FdinfoProbe::default());
+    }
+
+    #[test]
+    fn npu_busy_prefers_fdinfo_engine_time_when_the_driver_reports_it() {
+        assert_eq!(
+            npu_busy(true, 42, Some(&[90, 90])),
+            (Some(42), NpuTelemetry::Fdinfo)
+        );
+        assert_eq!(npu_busy(true, 250, None), (Some(100), NpuTelemetry::Fdinfo));
+    }
+
+    #[test]
+    fn npu_busy_falls_back_to_firmware_metrics_without_an_engine_counter() {
+        // The busiest column is the device-level utilization.
+        assert_eq!(
+            npu_busy(false, 0, Some(&[80, 99, 75, 0])),
+            (Some(99), NpuTelemetry::Firmware)
+        );
+        // 0xFFFF marks an unsupported column in gpu_metrics.
+        assert_eq!(
+            npu_busy(false, 0, Some(&[u16::MAX, 12])),
+            (Some(12), NpuTelemetry::Firmware)
+        );
+    }
+
+    #[test]
+    fn npu_busy_is_unavailable_without_any_telemetry() {
+        assert_eq!(npu_busy(false, 0, None), (None, NpuTelemetry::Unavailable));
+        assert_eq!(
+            npu_busy(false, 0, Some(&[u16::MAX; 8])),
+            (None, NpuTelemetry::Unavailable)
+        );
+        assert_eq!(
+            npu_busy(false, 0, Some(&[])),
+            (None, NpuTelemetry::Unavailable)
+        );
+    }
 
     #[test]
     fn device_merge_retains_sleeping_gpus_in_discovery_order() {
@@ -707,6 +946,7 @@ mod tests {
             bdf: "0000:c4:00.1".into(),
             fw_version: Some("1".into()),
             fdinfo_supported: false,
+            engine_counter: false,
         };
         let same_npu_new_firmware = NpuInfo {
             fw_version: Some("2".into()),
@@ -784,25 +1024,96 @@ mod tests {
         assert_eq!(receiver.recv().unwrap(), vec![1, 2]);
     }
 
+    const GIB: u64 = 1 << 30;
+
     #[test]
-    fn memory_info_selects_gtt_for_apus_and_vram_for_discrete_gpus() {
-        let apu = memory_info(true, (10, 100), (20, 200));
-        let discrete = memory_info(false, (10, 100), (20, 200));
+    fn small_apu_carve_outs_are_combined_with_gtt() {
+        let half_gib = GIB / 2;
+        let memory = GpuMemory::new(true, (half_gib, half_gib), (31 * GIB + half_gib, 117 * GIB));
+
+        assert_eq!(memory.gtt, None);
+        assert_eq!(memory.primary.label, "MEM");
+        assert_eq!(memory.primary.used_bytes, 32 * GIB);
+        assert_eq!(memory.primary.total_bytes, 117 * GIB + half_gib);
+        assert_eq!(GpuMemory::new(true, (0, GIB), (0, GIB)).gtt, None);
+    }
+
+    #[test]
+    fn large_apu_carve_outs_are_reported_beside_gtt() {
+        // Issue #6
+        let memory = GpuMemory::new(true, (58 * GIB, 64 * GIB), (109 << 20, 32 * GIB));
+        let gtt = memory.gtt.expect("separate GTT pool");
 
         assert_eq!(
-            (apu.used_bytes, apu.total_bytes, apu.percent),
-            (20, 200, 10.0)
+            (
+                memory.primary.label,
+                memory.primary.used_bytes,
+                memory.primary.total_bytes
+            ),
+            ("VRAM", 58 * GIB, 64 * GIB)
         );
         assert_eq!(
-            (discrete.used_bytes, discrete.total_bytes, discrete.percent),
-            (10, 100, 10.0)
+            (gtt.label, gtt.used_bytes, gtt.total_bytes),
+            ("GTT", 109 << 20, 32 * GIB)
         );
     }
 
     #[test]
-    fn memory_info_handles_zero_and_overcommitted_pools() {
-        assert_eq!(memory_info(false, (10, 0), (0, 0)).percent, 0.0);
-        assert_eq!(memory_info(false, (200, 100), (0, 0)).percent, 100.0);
+    fn discrete_gpus_report_only_vram() {
+        let memory = GpuMemory::new(false, (8 * GIB, 16 * GIB), (GIB, 64 * GIB));
+
+        assert_eq!(memory.gtt, None);
+        assert_eq!(memory.primary.label, "MEM");
+        assert_eq!(memory.primary.percent, 50.0);
+    }
+
+    #[test]
+    fn single_value_views_follow_the_fullest_pool() {
+        let vram_full = GpuMemory::new(true, (58 * GIB, 64 * GIB), (GIB, 32 * GIB));
+        let gtt_full = GpuMemory::new(true, (GIB, 64 * GIB), (30 * GIB, 32 * GIB));
+
+        assert_eq!(vram_full.fullest().label, "VRAM");
+        assert_eq!(gtt_full.fullest().label, "GTT");
+    }
+
+    #[test]
+    fn activity_override_applies_only_to_van_gogh() {
+        let backend = activity(Some(0), None, Some(3));
+        let sysfs = activity(Some(100), None, Some(0));
+
+        let deck = corrected_activity(ASIC_NAME::CHIP_VANGOGH, backend.clone(), || sysfs.clone());
+        assert_eq!((deck.gfx, deck.umc, deck.media), (Some(100), None, Some(0)));
+
+        for asic in [ASIC_NAME::CHIP_RAVEN, ASIC_NAME::CHIP_NAVI21] {
+            let other = corrected_activity(asic, backend.clone(), || unreachable!());
+            assert_eq!(
+                (other.gfx, other.umc, other.media),
+                (Some(0), None, Some(3))
+            );
+        }
+    }
+
+    #[test]
+    fn activity_override_keeps_backend_values_without_sysfs_attributes() {
+        let backend = activity(Some(1), Some(2), Some(3));
+        let kept = corrected_activity(ASIC_NAME::CHIP_VANGOGH, backend, || {
+            activity(None, None, None)
+        });
+        assert_eq!(
+            (kept.gfx, kept.umc, kept.media),
+            (Some(1), Some(2), Some(3))
+        );
+    }
+
+    fn activity(gfx: Option<u16>, umc: Option<u16>, media: Option<u16>) -> GpuActivity {
+        GpuActivity { gfx, umc, media }
+    }
+
+    #[test]
+    fn memory_percentages_handle_zero_and_overcommitted_pools() {
+        let percent = |vram| GpuMemory::new(false, vram, (0, 0)).primary.percent;
+        assert_eq!(percent((10, 0)), 0.0);
+        assert_eq!(percent((200, 100)), 100.0);
     }
 
     #[test]

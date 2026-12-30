@@ -11,7 +11,7 @@
 
 ## Quick answer
 
-To show live NPU utilization, `amdtop` needs all of the following:
+To show live per-context NPU utilization, `amdtop` needs all of the following:
 
 1. An AMD XDNA device bound to `amdxdna`, normally visible as
    `/dev/accel/accel0`.
@@ -176,8 +176,8 @@ At the time of writing, there are three materially different combinations:
 
 | Driver source | Engine output | `libamdgpu_top` 0.11.5 |
 |---|---|---|
-| Linux v7.2-rc1 in-tree `amdxdna` | No `drm-engine-*` line | No utilization possible |
-| AMD upstream/staging tree at or after [`a87f856`][busy-time-commit] | `drm-engine-amdxdna_accel_driver` | Counter is currently not recognized |
+| Linux v7.2-rc1 in-tree `amdxdna` | No `drm-engine-*` line | Device utilization only, from `gpu_metrics` |
+| AMD upstream/staging tree at or after [`a87f856`][busy-time-commit] | `drm-engine-amdxdna_accel_driver` | Counter is currently not recognized; device utilization only, from `gpu_metrics` |
 | AMD legacy/out-of-tree tree | `drm-engine-npu-amdxdna` | Recognized |
 
 The upstream/staging busy-time patch was added to AMD's repository as
@@ -196,11 +196,8 @@ parser to accept the valid engine name exported by the upstream/staging driver
 is the shortest path to testing the released parser, while the staging driver
 is the better path for testing the future stack.
 
-There is also a current UI-detection limitation: `amdtop` uses the presence of
-`drm-driver` as its initial fdinfo capability probe. A driver that exports DRM
-memory statistics but no recognized engine counter can therefore appear as a
-0% gauge instead of `N/A`. Trust the direct `drm-engine-*` check above when
-diagnosing telemetry.
+Without a recognized counter, per-context NPU% shows `N/A`. Trust the direct
+`drm-engine-*` check above when diagnosing telemetry.
 
 ## Recommended installation strategy
 
@@ -663,7 +660,7 @@ general fdinfo-utilization solution.
 
 ## Troubleshooting
 
-### NPU appears, but utilization is `N/A` or always 0%
+### NPU appears, but per-context utilization is `N/A` or always 0%
 
 1. Run the direct fdinfo probe.
 2. Require a `drm-engine-*` line, not merely `drm-driver`.

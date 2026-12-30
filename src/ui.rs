@@ -8,7 +8,7 @@
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::symbols::border;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
@@ -19,12 +19,13 @@ use crate::theme::SectionBox;
 
 mod cpu;
 mod gpu;
+mod help;
 mod npu;
 mod processes;
 
-pub fn draw(f: &mut Frame, app: &App) {
+pub fn draw(f: &mut Frame, app: &mut App) {
     let area = f.area();
-    if let Some(bg) = app.theme.main_bg() {
+    if let Some(bg) = page_background(app.theme.main_bg(), app.collapse.transparent) {
         f.render_widget(Block::default().style(Style::default().bg(bg)), area);
     }
 
@@ -45,6 +46,13 @@ pub fn draw(f: &mut Frame, app: &App) {
     }
     processes::draw(f, chunks[idx], app);
     draw_footer(f, chunks[chunks.len() - 1], app);
+    if app.show_help {
+        help::draw(f, &app.theme);
+    }
+}
+
+fn page_background(theme_bg: Option<Color>, transparent: bool) -> Option<Color> {
+    theme_bg.filter(|_| !transparent)
 }
 
 fn build_constraints(app: &App) -> Vec<Constraint> {
@@ -180,6 +188,8 @@ fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
     let spans = vec![
         Span::styled(" q/ctrl-c ", key),
         Span::styled("quit  ", lbl),
+        Span::styled("? ", key),
+        Span::styled("help  ", lbl),
         Span::styled("tab ", key),
         Span::styled("section  ", lbl),
         Span::styled("space ", key),
@@ -215,7 +225,17 @@ fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
 
 #[cfg(test)]
 mod tests {
-    use super::{civil, collapse_indicator};
+    use ratatui::style::Color;
+
+    use super::{civil, collapse_indicator, page_background};
+
+    #[test]
+    fn transparency_overrides_the_theme_background() {
+        let theme_bg = Some(Color::Rgb(1, 2, 3));
+        assert_eq!(page_background(theme_bg, false), theme_bg);
+        assert_eq!(page_background(theme_bg, true), None);
+        assert_eq!(page_background(None, false), None);
+    }
 
     #[test]
     fn civil_converts_known_utc_timestamps() {

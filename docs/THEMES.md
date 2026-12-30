@@ -116,6 +116,18 @@ and `process`. Each gradient must have at least one stop. Stop positions must be
 strictly increasing and between `0.0` and `1.0` inclusive. One stop produces a
 flat color; two or more stops are linearly interpolated in RGB space.
 
+### Transparent background
+
+Press `g` to use the terminal background with any theme. `adapta`, `flat-remix`,
+and `matcha-dark-sea` always use it. To do the same in a custom theme:
+
+```toml
+schema = 1
+
+[ui]
+background = "default"
+```
+
 ## Bundled theme provenance
 
 The bundled collection consists of native ports of themes distributed with

@@ -5,9 +5,10 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-use crate::app::{App, GpuDevice, Section, gpu_mem_info};
-use crate::gauge::{self, Kind};
-use crate::theme::{SectionBox, UtilKind};
+use crate::app::{App, GpuDevice, GpuMemory, MemPool, Section};
+use crate::gauge::{self, BlockStyle, Kind};
+use crate::history::History;
+use crate::theme::{SectionBox, Theme, UtilKind};
 
 use super::{render_bar, section_block};
 
@@ -37,12 +38,13 @@ pub(super) fn draw(f: &mut Frame, area: Rect, app: &App) {
             };
 
             let gfx = a.stat.activity.gfx.unwrap_or(0);
-            let memory = gpu_mem_info(a);
+            let memory = GpuMemory::from_app(a).fullest();
             spans.push(Span::styled(
                 format!(
-                    " GPU{}  GPU {:>3}%  MEM {:>3}%  ",
+                    " GPU{}  GPU {:>3}%  {} {:>3}%  ",
                     i,
                     gfx,
+                    memory.label,
                     memory.percent.round() as i64
                 ),
                 Style::default().fg(app.theme.util_color(f64::from(gfx), UtilKind::Gpu)),
@@ -164,82 +166,110 @@ pub(super) fn draw(f: &mut Frame, area: Rect, app: &App) {
             );
         }
 
-        // right: GPU gauge, MEM gauge, then two side-by-side history graphs
-        // (util | mem), double-height, each with a label below.
-        let right = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([
-                Constraint::Length(1), // GPU bar
-                Constraint::Length(1), // MEM bar
-                Constraint::Length(3), // graphs (side by side)
-                Constraint::Length(1), // labels
-            ])
-            .split(cols[1]);
+        UsagePanel {
+            gfx: f64::from(a.stat.activity.gfx.unwrap_or(0)),
+            memory: GpuMemory::from_app(a),
+            hist_gpu: &gpu.hist_gpu,
+            hist_mem: &gpu.hist_mem,
+        }
+        .draw(f, cols[1], &app.theme, gauge::block_style(app.block_style));
+    }
+}
 
-        let gfx = f64::from(a.stat.activity.gfx.unwrap_or(0));
-        let memory = gpu_mem_info(a);
-        let rw = cols[1].width as usize;
+/// Right side of a GPU band: gauges above side-by-side history graphs.
+struct UsagePanel<'a> {
+    gfx: f64,
+    memory: GpuMemory,
+    hist_gpu: &'a History,
+    hist_mem: &'a History,
+}
 
+impl UsagePanel<'_> {
+    fn draw(&self, f: &mut Frame, area: Rect, theme: &Theme, style: &BlockStyle) {
+        // The GTT gauge takes a graph row so the band stays 6 rows.
+        let gtt_rows = u16::from(self.memory.gtt.is_some());
+        let graph_rows = 3 - gtt_rows;
+        let [gpu_bar, mem_bar, gtt_bar, graphs, labels] = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(gtt_rows),
+            Constraint::Length(graph_rows),
+            Constraint::Length(1),
+        ])
+        .areas(area);
+
+        let width = area.width as usize;
+        let label_width = if self.memory.gtt.is_some() { 4 } else { 3 };
+        let gpu_label = format!("{:<label_width$}", "GPU");
         f.render_widget(
-            Paragraph::new(render_bar(
-                app,
-                gauge::Bar::new("GPU", Some(gfx), rw, Kind::Gpu).with_value("", GPU_VALUE_WIDTH),
+            Paragraph::new(gauge::bar(
+                gauge::Bar::new(&gpu_label, Some(self.gfx), width, Kind::Gpu)
+                    .with_value("", GPU_VALUE_WIDTH),
+                theme,
+                style,
             )),
-            right[0],
+            gpu_bar,
         );
-        let mem_val = format!(
-            "{} / {}",
-            fmt_bytes(memory.used_bytes),
-            fmt_bytes(memory.total_bytes)
-        );
-        f.render_widget(
-            Paragraph::new(render_bar(
-                app,
-                gauge::Bar::new("MEM", Some(memory.percent), rw, Kind::Mem)
-                    .with_value(&mem_val, GPU_VALUE_WIDTH),
-            )),
-            right[1],
-        );
+        let memory_bar = |pool: MemPool| {
+            let label = format!("{:<label_width$}", pool.label);
+            let value = format!(
+                "{} / {}",
+                fmt_bytes(pool.used_bytes),
+                fmt_bytes(pool.total_bytes)
+            );
+            Paragraph::new(gauge::bar(
+                gauge::Bar::new(&label, Some(pool.percent), width, Kind::Mem)
+                    .with_value(&value, GPU_VALUE_WIDTH),
+                theme,
+                style,
+            ))
+        };
+        f.render_widget(memory_bar(self.memory.primary), mem_bar);
+        if let Some(gtt) = self.memory.gtt {
+            f.render_widget(memory_bar(gtt), gtt_bar);
+        }
 
-        // graphs side by side
-        let gcols = Layout::default()
-            .direction(Direction::Horizontal)
-            .spacing(2)
-            .constraints([Constraint::Ratio(1, 2), Constraint::Ratio(1, 2)])
-            .split(right[2]);
+        let halves = Layout::horizontal([Constraint::Ratio(1, 2), Constraint::Ratio(1, 2)]);
+        let [gpu_graph, mem_graph] = halves.clone().spacing(2).areas(graphs);
         render_graph(
             f,
-            gcols[0],
-            gpu.hist_gpu
-                .braille_graph(gcols[0].width as usize, 3, app.theme.gpu()),
+            gpu_graph,
+            self.hist_gpu
+                .braille_graph(gpu_graph.width as usize, graph_rows as usize, theme.gpu()),
         );
         render_graph(
             f,
-            gcols[1],
-            gpu.hist_mem
-                .braille_graph(gcols[1].width as usize, 3, app.theme.used()),
+            mem_graph,
+            self.hist_mem.braille_graph(
+                mem_graph.width as usize,
+                graph_rows as usize,
+                theme.used(),
+            ),
         );
 
-        // labels below each graph
-        let lcols = Layout::default()
-            .direction(Direction::Horizontal)
-            .spacing(2)
-            .constraints([Constraint::Ratio(1, 2), Constraint::Ratio(1, 2)])
-            .split(right[3]);
+        let [gpu_label, mem_label] = halves.spacing(2).areas(labels);
         f.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 "GPU util",
-                Style::default().fg(app.theme.gpu().sample(0.6)),
+                Style::default().fg(theme.gpu().sample(0.6)),
             ))),
-            lcols[0],
+            gpu_label,
         );
         f.render_widget(
             Paragraph::new(Line::from(Span::styled(
-                "MEM",
-                Style::default().fg(app.theme.used().sample(0.6)),
+                memory_graph_label(&self.memory),
+                Style::default().fg(theme.used().sample(0.6)),
             ))),
-            lcols[1],
+            mem_label,
         );
+    }
+}
+
+fn memory_graph_label(memory: &GpuMemory) -> String {
+    if memory.gtt.is_some() {
+        format!("MEM fullest: {}", memory.fullest().label)
+    } else {
+        "MEM".to_string()
     }
 }
 
@@ -495,16 +525,79 @@ fn short_name(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    use crate::app::GpuMemory;
+    use crate::gauge;
+    use crate::history::History;
+    use crate::theme::{DEFAULT_THEME, Theme};
+
     use super::{
-        ThermalMetric, effective_power_cap, fmt_bandwidth_rate, fmt_bytes, memory_bandwidth_text,
-        pcie_link_text, power_text, short_name, thermal_metrics, unavailable_detail,
-        unavailable_status,
+        ThermalMetric, UsagePanel, effective_power_cap, fmt_bandwidth_rate, fmt_bytes,
+        memory_bandwidth_text, pcie_link_text, power_text, short_name, thermal_metrics,
+        unavailable_detail, unavailable_status,
     };
 
     #[test]
     fn maximum_pcie_link_uses_compact_identity_text() {
         assert_eq!(pcie_link_text(Some((4, 16))), Some("PCIe4.0×16".into()));
         assert_eq!(pcie_link_text(None), None);
+    }
+
+    const GIB: u64 = 1 << 30;
+
+    fn render_usage(memory: GpuMemory) -> Vec<String> {
+        let mut history = History::new(80);
+        history.push(100);
+        let theme = Theme::load(DEFAULT_THEME);
+        let mut terminal = Terminal::new(TestBackend::new(80, 6)).expect("test terminal");
+        terminal
+            .draw(|f| {
+                UsagePanel {
+                    gfx: 35.0,
+                    memory,
+                    hist_gpu: &history,
+                    hist_mem: &history,
+                }
+                .draw(f, f.area(), &theme, gauge::block_style(0));
+            })
+            .expect("draw usage panel");
+        let buffer = terminal.backend().buffer();
+        (0..6)
+            .map(|y| (0..80).map(|x| buffer[(x, y)].symbol()).collect())
+            .collect()
+    }
+
+    fn track_start(row: &str) -> Option<usize> {
+        row.chars().position(|c| c == '▊' || c == '░')
+    }
+
+    #[test]
+    fn large_apu_carve_out_renders_both_pools_in_the_same_height() {
+        let rows = render_usage(GpuMemory::new(
+            true,
+            (58 * GIB, 64 * GIB),
+            (109 << 20, 32 * GIB),
+        ));
+
+        assert!(rows[0].starts_with("GPU  ") && rows[0].contains(" 35%"));
+        assert!(rows[1].starts_with("VRAM ") && rows[1].contains(" 91%    58.0G / 64.0G"));
+        assert!(rows[2].starts_with("GTT  ") && rows[2].contains("  0%     109M / 32.0G"));
+        assert_eq!(track_start(&rows[0]), Some(5));
+        assert_eq!(track_start(&rows[1]), Some(5));
+        assert_eq!(track_start(&rows[2]), Some(5));
+        assert!(rows[5].contains("GPU util") && rows[5].contains("MEM fullest: VRAM"));
+    }
+
+    #[test]
+    fn small_apu_carve_out_keeps_the_single_memory_gauge() {
+        let rows = render_usage(GpuMemory::new(true, (0, GIB / 2), (32 * GIB, 117 * GIB)));
+
+        assert!(rows[0].starts_with("GPU ▊"));
+        assert!(rows[1].starts_with("MEM ▊") && rows[1].contains("32.0G / 117.5G"));
+        assert!(!rows.concat().contains("GTT"));
+        assert!(rows[5].trim_end().ends_with("MEM"));
     }
 
     #[test]

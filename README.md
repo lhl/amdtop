@@ -24,11 +24,11 @@ layout.
 - **CPU section, btop-style**: per-core grid with braille history mini-graphs,
   package temp/power, load average, plus system MEM/SWP
 - **Multi-GPU**: one band per device, labeled by index + PCI bus-id
-- **APU-aware memory**: shows the real GTT (unified system RAM) pool on APUs,
-  VRAM on discrete cards — both labeled `MEM`
+- **APU-aware memory**: shows VRAM and GTT (unified system RAM) on APUs, VRAM
+  on discrete cards ([details](docs/MEMORY.md))
 - **Adaptive memory-bandwidth telemetry**: shows memory-controller utilization
   where available alongside SoC DRAM read/write throughput on supported APUs
-- **XDNA NPU**: presence detection on `/sys/class/accel`; utilization + per-context table when the `amdxdna` driver exposes DRM fdinfo telemetry
+- **XDNA NPU**: presence detection on `/sys/class/accel`; utilization from `gpu_metrics` or DRM fdinfo; per-context table when the `amdxdna` driver exposes DRM fdinfo telemetry
 - **Process table**: per-process resident system memory (`MEM`), VRAM/GTT,
   and engine usage
 - **41 native bundled themes**: available without btop or external data files;
@@ -77,9 +77,10 @@ Distro packages for the `libdrm` build headers:
 
 `amdtop` detects AMD XDNA/Ryzen AI NPUs through the Linux accel class
 (`/sys/class/accel` and `/dev/accel/accel*`). Device detection is enough to show
-identity and firmware information, but not live utilization.
+identity and firmware information. Without a usable driver counter, device
+utilization comes from `gpu_metrics`.
 
-Utilization and per-context monitoring require a cumulative `drm-engine-*`
+Per-context utilization requires a cumulative `drm-engine-*`
 busy-time counter from the loaded `amdxdna` kernel module. A `drm-driver` line
 or an installed DKMS package alone is not sufficient. XDNA driver trees also
 currently emit more than one engine-key name, and released telemetry parsers do
@@ -117,13 +118,18 @@ system-wide numbering. Use the displayed PCI BDF as the authoritative mapping.
 | `q` / `Esc` / `Ctrl+C` | quit |
 | `Tab` / `Shift+Tab` | move between sections |
 | `Space` / `Enter` | collapse / expand the focused section |
+| `↑` / `↓`, `k` / `j` | scroll processes |
+| `PgUp` / `PgDn`, `Home` / `End` | scroll by page, jump to first / last |
 | `t` / `T` | next / previous theme |
 | `b` / `B` | next / previous gauge block style |
 | `s` / `S` | next / previous process table sort column |
 | `d` | toggle process table sort direction |
+| `g` | toggle theme / terminal background |
+| `r` | rediscover devices |
+| `?` | toggle help |
 
-Section collapse state, the selected theme, the gauge block style, and the
-process table sort all persist across runs.
+Section collapse state, the selected theme, the gauge block style, the
+background toggle, and the process table sort all persist across runs.
 
 ## Configuration
 

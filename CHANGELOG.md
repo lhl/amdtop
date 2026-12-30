@@ -13,6 +13,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `d` toggles its direction. The default is the native device order, the
   active column is marked with `▲`/`▼` in the header, and the choice
   persists in `state.json`.
+- Scroll the process table with the arrow, page, and `j`/`k` keys.
+- Show all keybindings with `?`.
+- Toggle between the theme and terminal background with `g`.
+- Show system fan speed in the CPU section.
+- Show NPU clock and power.
+
+### Fixed
+
+- Include VRAM in APU memory usage, with separate VRAM and GTT gauges on APUs
+  with more than 1 GiB of VRAM.
+- Fix GPU utilization stuck at 0% on the Steam Deck.
+- Fix NPU utilization stuck at 0% with the in-tree `amdxdna` driver.
+- Show per-context NPU% as `N/A` when the driver does not report it.
 
 ## [0.2.6] - 2026-07-23
 
