@@ -35,7 +35,9 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         npu_contexts: app.has_npu.then(|| npu::process_count(app) as u16),
         collapsed: Section::ALL.map(|section| app.is_collapsed(section)),
     };
-    let [cpu, gpu, npu, processes] = section_heights(area.height.saturating_sub(2), &sections);
+    let heights = section_heights(area.height.saturating_sub(2), &sections);
+    app.visible = heights.map(|height| height > 0);
+    let [cpu, gpu, npu, processes] = heights;
     let rows = stack(area, [1, cpu, gpu, npu, processes]);
 
     draw_header(f, rows[0], app);
@@ -98,6 +100,7 @@ fn section_heights(available: u16, sections: &Sections) -> [u16; 4] {
         (CPU, 3),
         (NPU, 3),
         (CPU, 6),
+        (PROCESSES, 4),
         (GPU, 2 + 4 * gpus),
         (NPU, 4),
         (PROCESSES, 6),
@@ -276,7 +279,7 @@ mod tests {
     use ratatui::layout::Rect;
     use ratatui::style::Color;
 
-    use crate::app::{App, NpuInfo};
+    use crate::app::{App, NpuInfo, Section};
 
     use super::{
         Sections, civil, collapse_indicator, draw, page_background, section_heights, stack,
@@ -353,6 +356,35 @@ mod tests {
     #[test]
     fn small_terminals_keep_every_device_and_some_processes() {
         assert_eq!(section_heights(24 - 2, &STRIX_HALO), [6, 6, 4, 6]);
+    }
+
+    #[test]
+    fn processes_come_before_graphs_below_24_rows() {
+        assert_eq!(section_heights(23 - 2, &STRIX_HALO), [6, 6, 4, 5]);
+        assert_eq!(section_heights(22 - 2, &STRIX_HALO), [6, 6, 4, 4]);
+        assert_eq!(section_heights(20 - 2, &STRIX_HALO), [6, 4, 4, 4]);
+    }
+
+    #[test]
+    fn hidden_sections_cannot_be_focused_or_collapsed() {
+        let mut app = app_with_unmonitored_npu();
+        app.section = Section::Processes;
+        let screen = render(&mut app, 80, 12);
+        assert!(!screen.contains("PROCESSES"), "{screen}");
+        app.toggle_collapse();
+        assert!(!app.collapse.processes);
+
+        app.section = Section::Npu;
+        app.next_section();
+        assert!(app.section == Section::Cpu);
+        app.prev_section();
+        assert!(app.section == Section::Npu);
+
+        render(&mut app, 80, 40);
+        app.next_section();
+        assert!(app.section == Section::Processes);
+        app.toggle_collapse();
+        assert!(app.collapse.processes);
     }
 
     #[test]

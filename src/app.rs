@@ -78,6 +78,8 @@ pub struct App {
     pub collapse: CollapseState,
     state_path: Option<PathBuf>,
     pub section: Section,
+    /// Which of `Section::ALL` were on screen in the last frame.
+    pub visible: [bool; 4],
     pub hist_cpu: History,
     pub hist_npu: History,
     pub hist_cores: HashMap<usize, History>, // by logical CPU ID
@@ -219,6 +221,7 @@ impl App {
             collapse,
             state_path,
             section: Section::Gpu,
+            visible: [true; 4],
             hist_cpu: History::new(HISTORY_CAPACITY),
             hist_npu: History::new(HISTORY_CAPACITY),
             hist_cores: HashMap::new(),
@@ -468,27 +471,29 @@ impl App {
     }
 
     pub fn next_section(&mut self) {
-        let order: &[Section] = if self.has_npu {
-            &Section::ALL
-        } else {
-            &[Section::Cpu, Section::Gpu, Section::Processes]
-        };
-        let idx = order.iter().position(|&s| s == self.section).unwrap_or(0);
-        self.section = order[(idx + 1) % order.len()];
+        self.move_section(1);
     }
 
     pub fn prev_section(&mut self) {
-        let order: &[Section] = if self.has_npu {
-            &Section::ALL
-        } else {
-            &[Section::Cpu, Section::Gpu, Section::Processes]
-        };
-        let idx = order.iter().position(|&s| s == self.section).unwrap_or(0);
-        self.section = order[(idx + order.len() - 1) % order.len()];
+        self.move_section(Section::ALL.len() - 1);
+    }
+
+    fn move_section(&mut self, step: usize) {
+        let len = Section::ALL.len();
+        let current = self.section as usize;
+        if let Some(next) = (1..len)
+            .map(|n| (current + n * step) % len)
+            .find(|&index| self.visible[index])
+        {
+            self.section = Section::ALL[next];
+        }
     }
 
     pub fn toggle_collapse(&mut self) {
         let section = self.section;
+        if !self.visible[section as usize] {
+            return;
+        }
         let collapsed = !self.is_collapsed(section);
         self.change_state(|state| match section {
             Section::Cpu => state.cpu = collapsed,
