@@ -37,7 +37,7 @@ layout.
   graphs with theme-gradient fills
 
 See the [0.4.0 roadmap](docs/ROADMAP-0.4.0.md) for planned snapshot, memory
-and process inspection features.
+and process features.
 
 ## Install
 
