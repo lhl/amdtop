@@ -83,7 +83,7 @@ fn section_heights(available: u16, sections: &Sections) -> [u16; 4] {
 
     let gpus = sections.gpus.max(1);
     let mut full = [
-        8 + sections.core_rows,
+        7 + sections.core_rows,
         if sections.gpus == 0 { 3 } else { 2 + 6 * gpus },
         sections.npu_contexts.map_or(0, |n| 7 + n.min(6)),
         6,
@@ -332,7 +332,7 @@ mod tests {
     // Terminal height minus the header and footer.
     #[test]
     fn full_layout_is_unchanged_on_tall_terminals() {
-        assert_eq!(section_heights(48 - 2, &STRIX_HALO), [16, 8, 7, 15]);
+        assert_eq!(section_heights(48 - 2, &STRIX_HALO), [15, 8, 7, 16]);
     }
 
     #[test]

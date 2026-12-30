@@ -19,11 +19,11 @@ processes may be missing.
 
 ## Pressure and swap
 
-- **pressure 10s** (`PSI10` when narrow): share of the last 10 seconds in which
+- **mem pressure**: share of the last 10 seconds in which
   at least one task was stalled waiting for memory. From `some avg10` in
   `/proc/pressure/memory`.
 - **swap in/out**: pages moving now. Swap can be full and idle.
-- **zram**: compressed swap in RAM. The RAM size shown is what it occupies. Swap
+- **zram**: compressed swap in RAM. The size shown is the RAM it occupies. Swap
   rates include zram, so they are not disk I/O.
 
 ## Processes

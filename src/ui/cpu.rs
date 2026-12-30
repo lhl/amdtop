@@ -50,12 +50,9 @@ pub(super) fn draw(f: &mut Frame, area: Rect, app: &App) {
     }
 
     let w = inner.width as usize;
-    // CPU bar, stats, MEM, SWP, memory activity, memory details, per-core grid.
-    // The details need the full height.
-    let core_rows = grid_dimensions(app.cpu.cores.len().max(1)).1 as u16;
-    let details = u16::from(inner.height >= 6 + core_rows);
-    let cores = inner.height.saturating_sub(5 + details);
-    let rl = stack(inner, [1, 1, 1, 1, 1, details, cores]);
+    // CPU bar, stats, MEM, SWP, memory activity, per-core grid.
+    let cores = inner.height.saturating_sub(5);
+    let rl = stack(inner, [1, 1, 1, 1, 1, cores]);
 
     // CPU aggregate bar (reserve same value field as MEM/SWP so tracks align)
     f.render_widget(
@@ -140,18 +137,14 @@ pub(super) fn draw(f: &mut Frame, area: Rect, app: &App) {
         rl[3],
     );
 
-    // per-core grid (btop-style)
     f.render_widget(
-        Paragraph::new(memory_activity_text(&app.mem, w))
+        Paragraph::new(memory_activity_text(&app.mem))
             .style(Style::default().fg(app.theme.graph_text())),
         rl[4],
     );
-    f.render_widget(
-        Paragraph::new(memory_detail_text(&app.mem))
-            .style(Style::default().fg(app.theme.graph_text())),
-        rl[5],
-    );
-    draw_core_grid(f, rl[6], app);
+
+    // per-core grid (btop-style)
+    draw_core_grid(f, rl[5], app);
 }
 
 /// Grid dimensions: aim for <= 8 rows, columns grow with core count.
@@ -218,56 +211,26 @@ fn draw_core_grid(f: &mut Frame, area: Rect, app: &App) {
     }
 }
 
-/// Available RAM, stall time, and swap traffic, shortened to fit `width`.
-fn memory_activity_text(mem: &SystemMem, width: usize) -> String {
+/// Stall time, RAM used by zram, and swap traffic. The rates come last because
+/// their width changes most.
+fn memory_activity_text(mem: &SystemMem) -> String {
     let activity = &mem.activity;
-    let available = fmt_bytes(mem.mem_avail_kb.saturating_mul(1024));
-    let pressure = activity
-        .pressure
-        .map_or_else(|| "—".into(), |percent| format!("{percent:.1}%"));
-    let (swap, backing) = if mem.swap_total_kb == 0 {
-        ("no swap".to_string(), String::new())
-    } else {
-        let rate = |bytes: Option<u64>| bytes.map_or_else(|| "—".into(), fmt_rate);
-        let swap = format!(
-            "swap in {} out {}",
-            rate(activity.swap_rate.map(|rate| rate.incoming)),
-            rate(activity.swap_rate.map(|rate| rate.outgoing))
-        );
-        let backing = activity.swap_backing.map_or_else(String::new, |backing| {
-            activity.zram_bytes.map_or_else(
-                || format!(" ({})", backing.label()),
-                |ram| format!(" ({}, {} RAM)", backing.label(), fmt_bytes(ram)),
-            )
-        });
-        (swap, backing)
-    };
-    [
-        format!(" avail {available}  pressure 10s {pressure}  {swap}{backing}"),
-        format!(" avail {available}  PSI10 {pressure}  {swap}{backing}"),
-    ]
-    .into_iter()
-    .find(|text| text.chars().count() <= width)
-    .unwrap_or_else(|| format!(" avail {available}  PSI10 {pressure}  {swap}"))
-}
-
-fn memory_detail_text(mem: &SystemMem) -> String {
-    let size =
-        |kb: Option<u64>| kb.map_or_else(|| "—".into(), |kb| fmt_bytes(kb.saturating_mul(1024)));
-    let mut text = format!(
-        " shared {}  cached {}  dirty {}",
-        size(mem.shared_kb),
-        size(mem.cached_kb),
-        size(mem.dirty_kb)
+    let mut text = activity.pressure.map_or_else(
+        || " mem pressure —".into(),
+        |percent| format!(" mem pressure {percent:.1}%"),
     );
-    for mount in &mem.activity.tmpfs {
-        text.push_str(&format!(
-            "  {} {}/{}",
-            mount.path,
-            fmt_bytes(mount.used_bytes),
-            fmt_bytes(mount.total_bytes)
-        ));
+    if mem.swap_total_kb == 0 {
+        return text;
     }
+    if let Some(ram) = activity.zram_bytes {
+        text.push_str(&format!("  zram {}", fmt_bytes(ram)));
+    }
+    let rate = |bytes: Option<u64>| bytes.map_or_else(|| "—".into(), fmt_rate);
+    text.push_str(&format!(
+        "  swap in {} out {}",
+        rate(activity.swap_rate.map(|rate| rate.incoming)),
+        rate(activity.swap_rate.map(|rate| rate.outgoing))
+    ));
     text
 }
 
@@ -297,35 +260,22 @@ fn short_model(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        fmt_gb, grid_dimensions, memory_activity_text, memory_detail_text, short_model,
-        system_fan_text,
-    };
+    use super::{fmt_gb, grid_dimensions, memory_activity_text, short_model, system_fan_text};
     use crate::cpu::SystemMem;
-    use crate::memory::{MemoryActivity, SwapBacking, SwapRate, Tmpfs};
+    use crate::memory::{MemoryActivity, SwapRate};
 
     const GIB: u64 = 1 << 30;
 
     fn busy_memory() -> SystemMem {
         SystemMem {
-            mem_avail_kb: 15 << 20,
             swap_total_kb: 1,
-            shared_kb: Some(2 << 20),
-            cached_kb: Some(60 << 20),
-            dirty_kb: None,
             activity: MemoryActivity {
                 pressure: Some(1.25),
                 swap_rate: Some(SwapRate {
                     incoming: 3 << 20,
                     outgoing: 340 << 10,
                 }),
-                swap_backing: Some(SwapBacking::Both),
                 zram_bytes: Some(19 * GIB),
-                tmpfs: vec![Tmpfs {
-                    path: "/tmp",
-                    used_bytes: 6 * GIB,
-                    total_bytes: 62 * GIB,
-                }],
                 ..MemoryActivity::default()
             },
             ..SystemMem::default()
@@ -333,20 +283,13 @@ mod tests {
     }
 
     #[test]
-    fn memory_activity_is_shortened_to_fit() {
-        let memory = busy_memory();
+    fn memory_activity_fits_a_narrow_terminal() {
+        let text = memory_activity_text(&busy_memory());
         assert_eq!(
-            memory_activity_text(&memory, 98),
-            " avail 15.0G  pressure 10s 1.2%  swap in 3M/s out 340K/s (zram+disk, 19.0G RAM)"
+            text,
+            " mem pressure 1.2%  zram 19.0G  swap in 3M/s out 340K/s"
         );
-        assert_eq!(
-            memory_activity_text(&memory, 78),
-            " avail 15.0G  PSI10 1.2%  swap in 3M/s out 340K/s (zram+disk, 19.0G RAM)"
-        );
-        assert_eq!(
-            memory_activity_text(&memory, 58),
-            " avail 15.0G  PSI10 1.2%  swap in 3M/s out 340K/s"
-        );
+        assert!(text.len() <= 78);
     }
 
     #[test]
@@ -356,17 +299,16 @@ mod tests {
             ..SystemMem::default()
         };
         assert_eq!(
-            memory_activity_text(&memory, 78),
-            " avail 0M  pressure 10s —  swap in — out —"
+            memory_activity_text(&memory),
+            " mem pressure —  swap in — out —"
         );
-        assert!(memory_activity_text(&SystemMem::default(), 78).ends_with("no swap"));
     }
 
     #[test]
-    fn memory_details_list_only_tmpfs_mounts() {
+    fn swap_rates_are_hidden_without_swap() {
         assert_eq!(
-            memory_detail_text(&busy_memory()),
-            " shared 2.0G  cached 60.0G  dirty —  /tmp 6.0G/62.0G"
+            memory_activity_text(&SystemMem::default()),
+            " mem pressure —"
         );
     }
 

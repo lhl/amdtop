@@ -10,8 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Print a snapshot with `--print`, or one or more as JSON with `--json`.
-- Show available RAM, memory pressure, swap-in/out rates, and zram usage.
-- Show shared, cached, and dirty memory and tmpfs usage when there is room.
+- Show memory pressure, swap-in/out rates, and zram usage.
 - Show all processes with `a`.
 - Show per-process swap and 60-second memory changes with `m`.
 

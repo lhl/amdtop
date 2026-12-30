@@ -29,8 +29,8 @@ layout.
 - **Adaptive memory-bandwidth telemetry**: shows memory-controller utilization
   where available alongside SoC DRAM read/write throughput on supported APUs
 - **XDNA NPU**: presence detection on `/sys/class/accel`; utilization from `gpu_metrics` or DRM fdinfo; per-context table when the `amdxdna` driver exposes DRM fdinfo telemetry
-- **Memory pressure**: available RAM, stall time (PSI), swap-in/out rates and
-  zram usage ([details](docs/MEMORY.md#pressure-and-swap))
+- **Memory pressure**: stall time (PSI), swap-in/out rates and zram usage
+  ([details](docs/MEMORY.md#pressure-and-swap))
 - **Process table**: per-process resident system memory (`MEM`), VRAM/GTT,
   and engine usage, or swap and 60-second memory growth; GPU clients or all
   processes
