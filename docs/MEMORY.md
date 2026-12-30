@@ -1,23 +1,10 @@
 # GPU memory
 
-| Pool | What it is |
-|---|---|
-| VRAM | Dedicated GPU memory. On an APU, the part of system RAM reserved by the BIOS, which Linux does not count as system memory. |
-| GTT | System RAM the GPU can map. Allocated on demand; the total is a limit, not a reservation. |
-| System RAM | Memory available to Linux. GTT in use comes out of this. |
-
-## GPU section
+- **VRAM**: dedicated GPU memory. On APUs, system RAM reserved in the BIOS.
+- **GTT**: system RAM the GPU can use, allocated on demand.
 
 | Device | Gauges |
 |---|---|
-| Discrete GPU | `MEM`: VRAM |
-| APU, up to 1 GiB of VRAM | `MEM`: VRAM + GTT |
-| APU, more than 1 GiB of VRAM | `VRAM` and `GTT` |
-
-With separate gauges, the memory graph and the collapsed view show whichever
-pool is fullest.
-
-## Process table
-
-`MEM` is resident system memory (`VmRSS`). `VRAM` and `GTT` are the process's
-GPU allocations from DRM fdinfo. GTT is not necessarily included in `MEM`.
+| Discrete GPU | `MEM` (VRAM) |
+| APU, up to 1 GiB VRAM | `MEM` (VRAM + GTT) |
+| APU, over 1 GiB VRAM | `VRAM` and `GTT`; the graph and collapsed view show the fuller one |

@@ -20,7 +20,7 @@ pub struct CollapseState {
     /// Persisted gauge block-style index.
     #[serde(default)]
     pub block_style: usize,
-    /// Leave the terminal's own background instead of painting the theme's.
+    /// Use the terminal background instead of the theme's.
     #[serde(default)]
     pub transparent: bool,
 }

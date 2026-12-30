@@ -176,8 +176,7 @@ pub(super) fn draw(f: &mut Frame, area: Rect, app: &App) {
     }
 }
 
-/// Right side of a GPU band: utilization and memory gauges above two
-/// side-by-side history graphs (util | mem), each with a label below.
+/// Right side of a GPU band: gauges above side-by-side history graphs.
 struct UsagePanel<'a> {
     gfx: f64,
     memory: GpuMemory,
@@ -187,7 +186,7 @@ struct UsagePanel<'a> {
 
 impl UsagePanel<'_> {
     fn draw(&self, f: &mut Frame, area: Rect, theme: &Theme, style: &BlockStyle) {
-        // A second memory gauge takes a graph row, so every band stays 6 rows.
+        // The GTT gauge takes a graph row so the band stays 6 rows.
         let gtt_rows = u16::from(self.memory.gtt.is_some());
         let graph_rows = 3 - gtt_rows;
         let [gpu_bar, mem_bar, gtt_bar, graphs, labels] = Layout::vertical([
@@ -200,7 +199,6 @@ impl UsagePanel<'_> {
         .areas(area);
 
         let width = area.width as usize;
-        // Pad labels to a common width so the gauge tracks line up.
         let label_width = if self.memory.gtt.is_some() { 4 } else { 3 };
         let gpu_label = format!("{:<label_width$}", "GPU");
         f.render_widget(
@@ -267,7 +265,6 @@ impl UsagePanel<'_> {
     }
 }
 
-/// With separate pools the graph tracks whichever is fullest at each sample.
 fn memory_graph_label(memory: &GpuMemory) -> String {
     if memory.gtt.is_some() {
         format!("MEM fullest: {}", memory.fullest().label)

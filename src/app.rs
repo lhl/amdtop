@@ -123,14 +123,9 @@ struct DiscoveredDevices {
     npu_info: Option<NpuInfo>,
 }
 
-/// Correct the Steam Deck GPU activity reported by `libamdgpu_top`.
-///
-/// `libamdgpu_top` 0.11.5 treats activity in every `gpu_metrics` v2.x table as
-/// hundredths of a percent. Van Gogh with current firmware reports whole
-/// percent instead, so its utilization collapses to 0%. The kernel knows which
-/// firmware interface is in use and normalizes the `*_busy_percent` attributes,
-/// so prefer those there. Other ASICs keep the backend value: Raven can report
-/// a constant 100% through sysfs, and reading it may wake a sleeping dGPU.
+/// `libamdgpu_top` 0.11.5 divides Steam Deck activity by 100, but current
+/// firmware already reports whole percent. The sysfs values are correct.
+/// Limited to Van Gogh because Raven's `gpu_busy_percent` can stick at 100%.
 fn corrected_activity(
     asic: ASIC_NAME,
     backend: stat::GpuActivity,
@@ -263,7 +258,6 @@ impl App {
         self.save_state()
     }
 
-    /// Switch between the theme's background and the terminal's own.
     pub fn toggle_background(&mut self) -> std::io::Result<()> {
         self.collapse.transparent = !self.collapse.transparent;
         self.save_state()
@@ -719,7 +713,6 @@ fn npu_busy(
 /// APUs with more dedicated VRAM than this show VRAM and GTT separately.
 const SEPARATE_POOLS_MIN_VRAM: u64 = 1 << 30;
 
-/// Usage of one GPU memory pool, or of several combined.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MemPool {
     pub label: &'static str,
@@ -744,12 +737,8 @@ impl MemPool {
     }
 }
 
-/// GPU memory as shown in the GPU section.
-///
-/// Discrete GPUs report VRAM. APUs allocate from both a VRAM carve-out and GTT
-/// (shared system RAM). With a small carve-out the two are combined. A large
-/// one is a separate pool that can fill up on its own, which a combined total
-/// would hide, so it is reported beside GTT.
+/// A combined total would hide a full VRAM pool, so large APU carve-outs are
+/// kept separate from GTT.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GpuMemory {
     pub primary: MemPool,
@@ -788,7 +777,6 @@ impl GpuMemory {
         )
     }
 
-    /// The pool closest to full, for views with room for only one value.
     pub fn fullest(&self) -> MemPool {
         match self.gtt {
             Some(gtt) if gtt.percent > self.primary.percent => gtt,
@@ -1007,13 +995,12 @@ mod tests {
         assert_eq!(memory.primary.label, "MEM");
         assert_eq!(memory.primary.used_bytes, 32 * GIB);
         assert_eq!(memory.primary.total_bytes, 117 * GIB + half_gib);
-        // The threshold itself still counts as small.
         assert_eq!(GpuMemory::new(true, (0, GIB), (0, GIB)).gtt, None);
     }
 
     #[test]
     fn large_apu_carve_outs_are_reported_beside_gtt() {
-        // Issue #6: Strix Halo with 64 GiB of 128 GiB dedicated to the GPU.
+        // Issue #6
         let memory = GpuMemory::new(true, (58 * GIB, 64 * GIB), (109 << 20, 32 * GIB));
         let gtt = memory.gtt.expect("separate GTT pool");
 
@@ -1057,8 +1044,6 @@ mod tests {
         let deck = corrected_activity(ASIC_NAME::CHIP_VANGOGH, backend.clone(), || sysfs.clone());
         assert_eq!((deck.gfx, deck.umc, deck.media), (Some(100), None, Some(0)));
 
-        // Raven can report a constant 100% through gpu_busy_percent, and
-        // reading it may wake a sleeping dGPU, so sysfs must not be touched.
         for asic in [ASIC_NAME::CHIP_RAVEN, ASIC_NAME::CHIP_NAVI21] {
             let other = corrected_activity(asic, backend.clone(), || unreachable!());
             assert_eq!(

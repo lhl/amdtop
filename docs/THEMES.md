@@ -118,9 +118,8 @@ flat color; two or more stops are linearly interpolated in RGB space.
 
 ### Transparent background
 
-`g` toggles between the theme and terminal background for any theme. The
-bundled `adapta`, `flat-remix`, and `matcha-dark-sea` themes always use the
-terminal background. A custom theme can do the same:
+Press `g` to use the terminal background with any theme. `adapta`, `flat-remix`,
+and `matcha-dark-sea` always use it. To do the same in a custom theme:
 
 ```toml
 schema = 1

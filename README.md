@@ -24,8 +24,8 @@ layout.
 - **CPU section, btop-style**: per-core grid with braille history mini-graphs,
   package temp/power, load average, plus system MEM/SWP
 - **Multi-GPU**: one band per device, labeled by index + PCI bus-id
-- **APU-aware memory**: includes the GTT (unified system RAM) pool on APUs, with
-  separate gauges for large VRAM carve-outs ([details](docs/MEMORY.md))
+- **APU-aware memory**: shows VRAM and GTT (unified system RAM) on APUs, VRAM
+  on discrete cards ([details](docs/MEMORY.md))
 - **Adaptive memory-bandwidth telemetry**: shows memory-controller utilization
   where available alongside SoC DRAM read/write throughput on supported APUs
 - **XDNA NPU**: presence detection on `/sys/class/accel`; utilization from `gpu_metrics` or DRM fdinfo; per-context table when the `amdxdna` driver exposes DRM fdinfo telemetry
@@ -77,8 +77,8 @@ Distro packages for the `libdrm` build headers:
 
 `amdtop` detects AMD XDNA/Ryzen AI NPUs through the Linux accel class
 (`/sys/class/accel` and `/dev/accel/accel*`). Device detection is enough to show
-identity and firmware information. Device utilization falls back to the APU's
-`gpu_metrics` table when the driver has no usable busy-time counter.
+identity and firmware information. Without a usable driver counter, device
+utilization comes from `gpu_metrics`.
 
 Per-context utilization requires a cumulative `drm-engine-*`
 busy-time counter from the loaded `amdxdna` kernel module. A `drm-driver` line

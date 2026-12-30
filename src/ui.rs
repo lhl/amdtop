@@ -47,7 +47,6 @@ pub fn draw(f: &mut Frame, app: &App) {
     draw_footer(f, chunks[chunks.len() - 1], app);
 }
 
-/// The page background to paint, or `None` to show the terminal's own.
 fn page_background(theme_bg: Option<Color>, transparent: bool) -> Option<Color> {
     theme_bg.filter(|_| !transparent)
 }

@@ -11,8 +11,7 @@
 
 ## Quick answer
 
-To show live per-context NPU utilization, `amdtop` needs all of the following
-(device utilization alone can also come from [`gpu_metrics`](#current-compatibility-caveat)):
+To show live per-context NPU utilization, `amdtop` needs all of the following:
 
 1. An AMD XDNA device bound to `amdxdna`, normally visible as
    `/dev/accel/accel0`.
@@ -58,7 +57,7 @@ For XDNA, this means:
 - the reported percentage is **busy time**, not percentage of peak TOPS,
   frequency, tile occupancy, model efficiency, or memory bandwidth;
 - `amdtop` aggregates active XDNA clients and clamps the displayed total to
-  100%, or uses `gpu_metrics` when there is no usable counter; and
+  100%; and
 - a short workload may finish before the next sampling interval, so a repeated
   validation test is easier to observe.
 
@@ -177,8 +176,8 @@ At the time of writing, there are three materially different combinations:
 
 | Driver source | Engine output | `libamdgpu_top` 0.11.5 |
 |---|---|---|
-| Linux v7.2-rc1 in-tree `amdxdna` | No `drm-engine-*` line | No per-context utilization; device gauge falls back to `gpu_metrics` |
-| AMD upstream/staging tree at or after [`a87f856`][busy-time-commit] | `drm-engine-amdxdna_accel_driver` | Counter is currently not recognized; device gauge falls back to `gpu_metrics` |
+| Linux v7.2-rc1 in-tree `amdxdna` | No `drm-engine-*` line | Device utilization only, from `gpu_metrics` |
+| AMD upstream/staging tree at or after [`a87f856`][busy-time-commit] | `drm-engine-amdxdna_accel_driver` | Counter is currently not recognized; device utilization only, from `gpu_metrics` |
 | AMD legacy/out-of-tree tree | `drm-engine-npu-amdxdna` | Recognized |
 
 The upstream/staging busy-time patch was added to AMD's repository as
@@ -197,11 +196,8 @@ parser to accept the valid engine name exported by the upstream/staging driver
 is the shortest path to testing the released parser, while the staging driver
 is the better path for testing the future stack.
 
-Without a recognized engine counter, `amdtop` uses the busiest
-`average_ipu_activity` column in the APU's `gpu_metrics` table for the device
-gauge and shows `N/A` for per-context NPU%. The NPU panel names the source in
-use. Trust the direct `drm-engine-*` check above when diagnosing per-context
-telemetry.
+Without a recognized counter, per-context NPU% shows `N/A`. Trust the direct
+`drm-engine-*` check above when diagnosing telemetry.
 
 ## Recommended installation strategy
 
@@ -615,7 +611,7 @@ The engine value should increase between reads. `/proc` mount options such as
 same user or with appropriate privileges.
 
 Finally, run `amdtop`. A compatible parser should show the `xrt-smi` context and
-non-zero per-context utilization.
+non-zero utilization.
 
 ## Arch/AUR status as of 2026-07-23
 

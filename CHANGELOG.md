@@ -9,18 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Toggle the theme background with `g` to keep the terminal's own background,
-  including transparency, with any theme.
+- Toggle between the theme and terminal background with `g`.
 - Report the platform fan's measured speed in the CPU stats row, read from the
   embedded controller's hwmon device, because APUs such as Strix Halo expose no
   tachometer of their own.
 
 ### Fixed
 
-- Show dedicated VRAM in APU memory usage, which counted only GTT. APUs with
-  more than 1 GiB of dedicated VRAM get separate VRAM and GTT gauges, and the
-  memory graph and collapsed view follow whichever pool is fullest. Others show
-  the two combined.
+- Include VRAM in APU memory usage, with separate VRAM and GTT gauges on APUs
+  with more than 1 GiB of VRAM.
 - Fix GPU utilization stuck at 0% on the Steam Deck.
 - Show NPU utilization from the APU's `gpu_metrics` table when amdxdna fdinfo
   has no busy-time counter that `libamdgpu_top` can parse, as with the in-tree
