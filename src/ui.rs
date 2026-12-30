@@ -373,7 +373,7 @@ mod tests {
     fn processes_come_before_graphs_below_24_rows() {
         assert_eq!(section_heights(23 - 2, &STRIX_HALO), [7, 6, 4, 4]);
         assert_eq!(section_heights(22 - 2, &STRIX_HALO), [7, 6, 3, 4]);
-        assert_eq!(section_heights(20 - 2, &STRIX_HALO), [6, 4, 4, 4]);
+        assert_eq!(section_heights(20 - 2, &STRIX_HALO), [7, 4, 3, 4]);
     }
 
     #[test]

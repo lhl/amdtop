@@ -151,7 +151,7 @@ fn read_tmpfs(path: &'static str) -> Option<Tmpfs> {
     let stats = rustix::fs::statfs(path).ok()?;
     tmpfs_usage(
         path,
-        i64::from(stats.f_type),
+        stats.f_type,
         u64::try_from(stats.f_bsize).ok()?,
         stats.f_blocks,
         stats.f_bfree,
