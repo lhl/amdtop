@@ -171,8 +171,12 @@ fn is_quit_key(key: &KeyEvent) -> bool {
         || (key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL))
 }
 
+fn is_help_key(key: &KeyEvent) -> bool {
+    matches!(key.code, KeyCode::Char('?' | '/' | 'h'))
+}
+
 fn closes_help(key: &KeyEvent) -> bool {
-    matches!(key.code, KeyCode::Esc | KeyCode::Char('?'))
+    key.code == KeyCode::Esc || is_help_key(key)
 }
 
 fn is_device_refresh_key(key: &KeyEvent) -> bool {
@@ -196,7 +200,7 @@ fn handle_key(app: &mut App, key: &KeyEvent) {
         KeyCode::Char('S') => app.cycle_sort_key(false),
         KeyCode::Char('d') => app.toggle_sort_dir(),
         KeyCode::Char('g') => app.toggle_background(),
-        KeyCode::Char('?') => app.show_help = true,
+        _ if is_help_key(key) => app.show_help = true,
         KeyCode::Up | KeyCode::Char('k') => app.process_scroll.up(1),
         KeyCode::Down | KeyCode::Char('j') => app.process_scroll.down(1),
         KeyCode::PageUp => app.process_scroll.page_up(),
@@ -241,7 +245,8 @@ mod tests {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     use super::{
-        SampleClock, TICK, closes_help, is_device_refresh_key, is_quit_key, should_set_no_drop,
+        App, SampleClock, TICK, closes_help, handle_key, is_device_refresh_key, is_quit_key,
+        should_set_no_drop,
     };
 
     #[test]
@@ -269,6 +274,17 @@ mod tests {
         assert!(closes_help(&key(KeyCode::Esc)));
         assert!(closes_help(&key(KeyCode::Char('?'))));
         assert!(!closes_help(&key(KeyCode::Char('q'))));
+    }
+
+    #[test]
+    fn help_keys_open_and_close_help() {
+        for code in ['?', '/', 'h'].map(KeyCode::Char) {
+            let key = KeyEvent::new(code, KeyModifiers::NONE);
+            let mut app = App::without_devices(None);
+            handle_key(&mut app, &key);
+            assert!(app.show_help, "{code:?}");
+            assert!(closes_help(&key), "{code:?}");
+        }
     }
 
     #[test]
