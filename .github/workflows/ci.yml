@@ -15,12 +15,16 @@ concurrency:
 
 jobs:
   check:
-    name: Format, lint, and test
+    name: Format, lint, and test (Rust ${{ matrix.rust }})
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        rust: ['1.88.0', stable]
     env:
       CARGO_TERM_COLOR: always
-      RUSTUP_TOOLCHAIN: 1.88.0
+      RUSTUP_TOOLCHAIN: ${{ matrix.rust }}
 
     steps:
       - name: Check out the repository
@@ -33,8 +37,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends libdrm-dev pkg-config
 
-      - name: Install the minimum supported Rust toolchain
-        run: rustup toolchain install 1.88.0 --profile minimal --component clippy,rustfmt
+      - name: Install Rust
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy,rustfmt
 
       - name: Check formatting
         run: cargo fmt --all --check
@@ -44,3 +48,27 @@ jobs:
 
       - name: Run tests
         run: cargo test --locked --all-targets --all-features
+
+  scripts:
+    name: Test helper scripts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+
+      - name: Test Python helpers
+        run: python3 -m unittest discover -s scripts -t .
+
+      - name: Test AUR release checks
+        run: bash scripts/test_aur_checks.sh
+
+      - name: Test XDNA package metadata on Arch Linux
+        # makepkg requires a non-root user and a writable package directory.
+        run: |
+          docker run --rm --user "$(id -u):$(id -g)" --env HOME=/tmp \
+            --volume "$PWD/scripts:/scripts:ro" \
+            archlinux:base-devel@sha256:b24d40a3edadc14246e3a45f250e92e4f3b64a2ba56d0ba9af91e22e3f5f9dd8 \
+            bash -ec 'cp -r /scripts /tmp/scripts; bash /tmp/scripts/test_amdxdna_scripts.sh'
