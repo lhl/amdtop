@@ -10,7 +10,7 @@ use crate::gauge::{self, BlockStyle, Kind};
 use crate::history::History;
 use crate::theme::{SectionBox, Theme, UtilKind};
 
-use super::{render_bar, section_block, stack};
+use super::{fmt_bytes, render_bar, section_block, stack};
 
 const GPU_VALUE_WIDTH: usize = 15;
 
@@ -511,16 +511,6 @@ fn pcie_link_text(link: Option<(u8, u8)>) -> Option<String> {
 fn render_graph(f: &mut Frame, area: Rect, lines: Vec<Line<'static>>) {
     for (line, row) in lines.into_iter().zip(area.rows()) {
         f.render_widget(Paragraph::new(line), row);
-    }
-}
-
-fn fmt_bytes(bytes: u64) -> String {
-    const GIB: u64 = 1 << 30;
-    const MIB: u64 = 1 << 20;
-    if bytes >= GIB {
-        format!("{:.1}G", bytes as f64 / GIB as f64)
-    } else {
-        format!("{}M", bytes / MIB)
     }
 }
 

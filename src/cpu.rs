@@ -4,6 +4,8 @@ use std::collections::HashMap;
 use std::fs;
 use std::time::Instant;
 
+use crate::memory::MemoryActivity;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Core {
     pub id: usize,
@@ -133,9 +135,13 @@ pub struct SystemMem {
     pub mem_avail_kb: u64,
     pub swap_total_kb: u64,
     pub swap_free_kb: u64,
+    pub shared_kb: Option<u64>,
+    pub cached_kb: Option<u64>,
+    pub dirty_kb: Option<u64>,
     pub load1: f64,
     pub load5: f64,
     pub load15: f64,
+    pub activity: MemoryActivity,
 }
 
 impl Default for SystemMem {
@@ -145,9 +151,13 @@ impl Default for SystemMem {
             mem_avail_kb: 1,
             swap_total_kb: 0,
             swap_free_kb: 0,
+            shared_kb: None,
+            cached_kb: None,
+            dirty_kb: None,
             load1: 0.0,
             load5: 0.0,
             load15: 0.0,
+            activity: MemoryActivity::default(),
         }
     }
 }
@@ -160,6 +170,7 @@ impl SystemMem {
         if let Ok(contents) = fs::read_to_string("/proc/loadavg") {
             self.update_loadavg(&contents);
         }
+        self.activity.tick();
     }
 
     fn update_meminfo(&mut self, contents: &str) {
@@ -174,6 +185,9 @@ impl SystemMem {
                 "MemAvailable:" => self.mem_avail_kb = value,
                 "SwapTotal:" => self.swap_total_kb = value,
                 "SwapFree:" => self.swap_free_kb = value,
+                "Shmem:" => self.shared_kb = Some(value),
+                "Cached:" => self.cached_kb = Some(value),
+                "Dirty:" => self.dirty_kb = Some(value),
                 _ => {}
             }
         }
@@ -261,7 +275,8 @@ mod tests {
         let mut memory = SystemMem::default();
         memory.update_meminfo(
             "MemTotal: 1048576 kB\nMemAvailable: 262144 kB\n\
-             SwapTotal: 524288 kB\nSwapFree: 131072 kB\nIgnored: 99 kB\n",
+             SwapTotal: 524288 kB\nSwapFree: 131072 kB\nIgnored: 99 kB\n\
+             Cached: 7 kB\nShmem: 5 kB\nDirty: 3 kB\n",
         );
         memory.update_loadavg("1.25 2.50 3.75 1/100 123\n");
 
@@ -269,6 +284,10 @@ mod tests {
         assert_eq!(memory.mem_avail_kb, 262_144);
         assert_eq!(memory.swap_total_kb, 524_288);
         assert_eq!(memory.swap_free_kb, 131_072);
+        assert_eq!(
+            (memory.cached_kb, memory.shared_kb, memory.dirty_kb),
+            (Some(7), Some(5), Some(3))
+        );
         assert_eq!(
             (memory.load1, memory.load5, memory.load15),
             (1.25, 2.5, 3.75)

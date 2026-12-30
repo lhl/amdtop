@@ -15,6 +15,7 @@ dependencies = [
  "crossterm",
  "libamdgpu_top",
  "ratatui",
+ "rustix",
  "serde",
  "serde_json",
  "toml",

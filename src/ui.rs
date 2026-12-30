@@ -82,7 +82,7 @@ fn section_heights(available: u16, sections: &Sections) -> [u16; 4] {
 
     let gpus = sections.gpus.max(1);
     let mut full = [
-        6 + sections.core_rows,
+        8 + sections.core_rows,
         if sections.gpus == 0 { 3 } else { 2 + 6 * gpus },
         sections.npu_contexts.map_or(0, |n| 7 + n.min(6)),
         6,
@@ -101,6 +101,7 @@ fn section_heights(available: u16, sections: &Sections) -> [u16; 4] {
         (NPU, 3),
         (CPU, 6),
         (PROCESSES, 4),
+        (CPU, 7),
         (GPU, 2 + 4 * gpus),
         (NPU, 4),
         (PROCESSES, 6),
@@ -169,6 +170,16 @@ fn collapse_indicator(collapsed: bool) -> &'static str {
 
 fn render_bar(app: &App, bar: gauge::Bar<'_>) -> Line<'static> {
     gauge::bar(bar, &app.theme, gauge::block_style(app.block_style))
+}
+
+fn fmt_bytes(bytes: u64) -> String {
+    const GIB: u64 = 1 << 30;
+    const MIB: u64 = 1 << 20;
+    if bytes >= GIB {
+        format!("{:.1}G", bytes as f64 / GIB as f64)
+    } else {
+        format!("{}M", bytes / MIB)
+    }
 }
 
 // ---------- header ----------
@@ -345,23 +356,23 @@ mod tests {
     // Terminal height minus the header and footer.
     #[test]
     fn full_layout_is_unchanged_on_tall_terminals() {
-        assert_eq!(section_heights(48 - 2, &STRIX_HALO), [14, 8, 7, 17]);
+        assert_eq!(section_heights(48 - 2, &STRIX_HALO), [16, 8, 7, 15]);
     }
 
     #[test]
     fn medium_terminals_drop_the_core_grid_first() {
-        assert_eq!(section_heights(36 - 2, &STRIX_HALO), [6, 8, 7, 13]);
+        assert_eq!(section_heights(36 - 2, &STRIX_HALO), [7, 8, 7, 12]);
     }
 
     #[test]
     fn small_terminals_keep_every_device_and_some_processes() {
-        assert_eq!(section_heights(24 - 2, &STRIX_HALO), [6, 6, 4, 6]);
+        assert_eq!(section_heights(24 - 2, &STRIX_HALO), [7, 6, 4, 5]);
     }
 
     #[test]
     fn processes_come_before_graphs_below_24_rows() {
-        assert_eq!(section_heights(23 - 2, &STRIX_HALO), [6, 6, 4, 5]);
-        assert_eq!(section_heights(22 - 2, &STRIX_HALO), [6, 6, 4, 4]);
+        assert_eq!(section_heights(23 - 2, &STRIX_HALO), [7, 6, 4, 4]);
+        assert_eq!(section_heights(22 - 2, &STRIX_HALO), [7, 6, 3, 4]);
         assert_eq!(section_heights(20 - 2, &STRIX_HALO), [6, 4, 4, 4]);
     }
 
@@ -401,7 +412,7 @@ mod tests {
             npu_contexts: None,
             ..STRIX_HALO
         };
-        assert_eq!(section_heights(24 - 2, &sections), [6, 10, 0, 6]);
+        assert_eq!(section_heights(24 - 2, &sections), [7, 10, 0, 5]);
     }
 
     #[test]
