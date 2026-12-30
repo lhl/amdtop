@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Scroll the process table with the arrow, page, and `j`/`k` keys.
+- Show all keybindings with `?`.
 - Toggle between the theme and terminal background with `g`.
 - Show system fan speed in the CPU section.
 - Show NPU clock and power.

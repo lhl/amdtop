@@ -118,10 +118,13 @@ system-wide numbering. Use the displayed PCI BDF as the authoritative mapping.
 | `q` / `Esc` / `Ctrl+C` | quit |
 | `Tab` / `Shift+Tab` | move between sections |
 | `Space` / `Enter` | collapse / expand the focused section |
+| `↑` / `↓`, `k` / `j` | scroll processes |
+| `PgUp` / `PgDn`, `Home` / `End` | scroll by page, jump to first / last |
 | `t` / `T` | next / previous theme |
 | `b` / `B` | next / previous gauge block style |
 | `g` | toggle theme / terminal background |
 | `r` | rediscover devices |
+| `?` | toggle help |
 
 Section collapse state, the selected theme, the gauge block style, and the
 background toggle all persist across runs.

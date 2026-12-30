@@ -14,6 +14,7 @@ mod config;
 mod cpu;
 mod gauge;
 mod history;
+mod scroll;
 mod system_fan;
 mod theme;
 mod ui;
@@ -170,6 +171,10 @@ fn is_quit_key(key: &KeyEvent) -> bool {
         || (key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL))
 }
 
+fn closes_help(key: &KeyEvent) -> bool {
+    matches!(key.code, KeyCode::Esc | KeyCode::Char('?'))
+}
+
 fn is_device_refresh_key(key: &KeyEvent) -> bool {
     key.code == KeyCode::Char('r') && key.modifiers == KeyModifiers::NONE
 }
@@ -185,12 +190,12 @@ fn run(terminal: &mut Tui, app: &mut App) -> io::Result<()> {
             && let Event::Key(key) = event::read()?
             && key.kind == KeyEventKind::Press
         {
-            if is_quit_key(&key) {
+            if app.show_help && closes_help(&key) {
+                app.show_help = false;
+            } else if is_quit_key(&key) {
                 app.save_state()?;
                 return Ok(());
-            }
-
-            if is_device_refresh_key(&key) {
+            } else if is_device_refresh_key(&key) {
                 app.refresh_devices();
             } else {
                 match key.code {
@@ -202,6 +207,13 @@ fn run(terminal: &mut Tui, app: &mut App) -> io::Result<()> {
                     KeyCode::Char('b') => app.cycle_block(true)?,
                     KeyCode::Char('B') => app.cycle_block(false)?,
                     KeyCode::Char('g') => app.toggle_background()?,
+                    KeyCode::Char('?') => app.show_help = true,
+                    KeyCode::Up | KeyCode::Char('k') => app.process_scroll.up(1),
+                    KeyCode::Down | KeyCode::Char('j') => app.process_scroll.down(1),
+                    KeyCode::PageUp => app.process_scroll.page_up(),
+                    KeyCode::PageDown => app.process_scroll.page_down(),
+                    KeyCode::Home => app.process_scroll.home(),
+                    KeyCode::End => app.process_scroll.end(),
                     _ => {}
                 }
             }
@@ -220,7 +232,9 @@ mod tests {
 
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-    use super::{SampleClock, TICK, is_device_refresh_key, is_quit_key, should_set_no_drop};
+    use super::{
+        SampleClock, TICK, closes_help, is_device_refresh_key, is_quit_key, should_set_no_drop,
+    };
 
     #[test]
     fn backend_keeps_device_handles_unless_the_user_overrides_it() {
@@ -238,6 +252,15 @@ mod tests {
             KeyCode::Char('c'),
             KeyModifiers::NONE
         )));
+    }
+
+    #[test]
+    fn escape_closes_help_but_q_still_quits() {
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+
+        assert!(closes_help(&key(KeyCode::Esc)));
+        assert!(closes_help(&key(KeyCode::Char('?'))));
+        assert!(!closes_help(&key(KeyCode::Char('q'))));
     }
 
     #[test]

@@ -19,10 +19,11 @@ use crate::theme::SectionBox;
 
 mod cpu;
 mod gpu;
+mod help;
 mod npu;
 mod processes;
 
-pub fn draw(f: &mut Frame, app: &App) {
+pub fn draw(f: &mut Frame, app: &mut App) {
     let area = f.area();
     if let Some(bg) = page_background(app.theme.main_bg(), app.collapse.transparent) {
         f.render_widget(Block::default().style(Style::default().bg(bg)), area);
@@ -45,6 +46,9 @@ pub fn draw(f: &mut Frame, app: &App) {
     }
     processes::draw(f, chunks[idx], app);
     draw_footer(f, chunks[chunks.len() - 1], app);
+    if app.show_help {
+        help::draw(f, &app.theme);
+    }
 }
 
 fn page_background(theme_bg: Option<Color>, transparent: bool) -> Option<Color> {
@@ -184,6 +188,8 @@ fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
     let spans = vec![
         Span::styled(" q/ctrl-c ", key),
         Span::styled("quit  ", lbl),
+        Span::styled("? ", key),
+        Span::styled("help  ", lbl),
         Span::styled("tab ", key),
         Span::styled("section  ", lbl),
         Span::styled("space ", key),
@@ -206,8 +212,6 @@ fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
                 .add_modifier(Modifier::BOLD)
                 .bg(bg),
         ),
-        Span::styled(" g ", key),
-        Span::styled("background ", lbl),
     ];
     f.render_widget(
         Paragraph::new(Line::from(spans)).style(Style::default().bg(bg)),

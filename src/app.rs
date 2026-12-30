@@ -14,6 +14,7 @@ use libamdgpu_top::{DevicePath, GetNpuMetrics, stat};
 use crate::config::CollapseState;
 use crate::cpu::{CpuSampler, SystemMem, cpu_model};
 use crate::history::History;
+use crate::scroll::Scroll;
 use crate::system_fan::SystemFan;
 use crate::theme::{DEFAULT_THEME, Theme};
 
@@ -82,6 +83,8 @@ pub struct App {
     pub themes: Vec<String>,
     pub block_style: usize,
     pub cpu_model: String,
+    pub process_scroll: Scroll,
+    pub show_help: bool,
     /// Platform fan: APUs cool through the controller, not a GPU tachometer.
     system_fan: Option<SystemFan>,
     pub system_fan_rpm: Option<u32>,
@@ -180,6 +183,8 @@ impl App {
             themes: Theme::list_available(),
             block_style,
             cpu_model: cpu_model(),
+            process_scroll: Scroll::default(),
+            show_help: false,
             system_fan: SystemFan::discover(),
             system_fan_rpm: None,
             process_index_sender,
