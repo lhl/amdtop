@@ -94,6 +94,7 @@ pub struct App {
     pub cpu_model: String,
     pub process_scroll: Scroll,
     pub show_help: bool,
+    pub notice: Option<String>,
     /// Platform fan: APUs cool through the controller, not a GPU tachometer.
     system_fan: Option<SystemFan>,
     pub system_fan_rpm: Option<u32>,
@@ -198,6 +199,7 @@ impl App {
             cpu_model: cpu_model(),
             process_scroll: Scroll::default(),
             show_help: false,
+            notice: None,
             system_fan: SystemFan::discover(),
             system_fan_rpm: None,
             process_index_sender,
@@ -244,9 +246,9 @@ impl App {
         let _ = self.process_index_sender.send(process_device_paths);
     }
 
-    pub fn cycle_theme(&mut self, forward: bool) -> std::io::Result<()> {
+    pub fn cycle_theme(&mut self, forward: bool) {
         if self.themes.is_empty() {
-            return Ok(());
+            return;
         }
         let idx = self
             .themes
@@ -262,10 +264,10 @@ impl App {
         self.theme_name = self.themes[next].clone();
         self.theme = Theme::load(&self.theme_name);
         self.collapse.theme = self.theme_name.clone();
-        self.save_state()
+        self.save_state();
     }
 
-    pub fn cycle_block(&mut self, forward: bool) -> std::io::Result<()> {
+    pub fn cycle_block(&mut self, forward: bool) {
         let len = crate::gauge::BLOCK_STYLES.len();
         self.block_style = if forward {
             (self.block_style + 1) % len
@@ -273,19 +275,19 @@ impl App {
             (self.block_style + len - 1) % len
         };
         self.collapse.block_style = self.block_style;
-        self.save_state()
+        self.save_state();
     }
 
-    pub fn toggle_background(&mut self) -> std::io::Result<()> {
+    pub fn toggle_background(&mut self) {
         self.collapse.transparent = !self.collapse.transparent;
-        self.save_state()
+        self.save_state();
     }
 
     pub fn block_style_name(&self) -> &'static str {
         crate::gauge::block_style(self.block_style).name
     }
 
-    pub fn cycle_sort_key(&mut self, forward: bool) -> std::io::Result<()> {
+    pub fn cycle_sort_key(&mut self, forward: bool) {
         let len = PROCESS_COLUMNS.len();
         self.process_sort_key = if forward {
             (self.process_sort_key + 1) % len
@@ -296,14 +298,14 @@ impl App {
         self.process_scroll.home();
         self.collapse.process_sort_key = self.process_sort_key;
         self.collapse.process_sort_desc = self.process_sort_desc;
-        self.save_state()
+        self.save_state();
     }
 
-    pub fn toggle_sort_dir(&mut self) -> std::io::Result<()> {
+    pub fn toggle_sort_dir(&mut self) {
         self.process_sort_desc = !self.process_sort_desc;
         self.process_scroll.home();
         self.collapse.process_sort_desc = self.process_sort_desc;
-        self.save_state()
+        self.save_state();
     }
 
     pub fn active_apps(&self) -> impl Iterator<Item = &AppAmdgpuTop> {
@@ -401,8 +403,12 @@ impl App {
         self.process_rss_kb.get(&pid).copied()
     }
 
-    pub fn save_state(&self) -> std::io::Result<()> {
-        self.collapse.save()
+    pub fn save_state(&mut self) {
+        self.notice = self
+            .collapse
+            .save()
+            .err()
+            .map(|error| format!("settings not saved: {error}"));
     }
 
     pub fn next_section(&mut self) {
@@ -425,14 +431,14 @@ impl App {
         self.section = order[(idx + order.len() - 1) % order.len()];
     }
 
-    pub fn toggle_collapse(&mut self) -> std::io::Result<()> {
+    pub fn toggle_collapse(&mut self) {
         match self.section {
             Section::Cpu => self.collapse.cpu = !self.collapse.cpu,
             Section::Gpu => self.collapse.gpu = !self.collapse.gpu,
             Section::Npu => self.collapse.npu = !self.collapse.npu,
             Section::Processes => self.collapse.processes = !self.collapse.processes,
         }
-        self.save_state()
+        self.save_state();
     }
 
     pub fn is_collapsed(&self, s: Section) -> bool {

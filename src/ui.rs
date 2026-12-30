@@ -128,7 +128,7 @@ fn render_bar(app: &App, bar: gauge::Bar<'_>) -> Line<'static> {
 
 fn draw_header(f: &mut Frame, area: Rect, app: &App) {
     let now = clock_string();
-    let line = Line::from(vec![
+    let mut line = Line::from(vec![
         Span::styled(
             " amdtop ",
             Style::default()
@@ -148,6 +148,12 @@ fn draw_header(f: &mut Frame, area: Rect, app: &App) {
             Style::default().fg(app.theme.graph_text()),
         ),
     ]);
+    if let Some(notice) = &app.notice {
+        line.push_span(Span::styled(
+            format!(" {notice} "),
+            Style::default().fg(app.theme.hi_fg()),
+        ));
+    }
     f.render_widget(Paragraph::new(line), area);
 }
 

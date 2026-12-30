@@ -74,9 +74,11 @@ impl CollapseState {
         }
 
         let json = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
-        let temporary_path = path.with_extension("json.tmp");
-        fs::write(&temporary_path, json)?;
-        if let Err(error) = fs::rename(&temporary_path, path) {
+        // Unique per process so concurrent instances cannot clobber each other.
+        let temporary_path = path.with_extension(format!("json.{}.tmp", std::process::id()));
+        if let Err(error) =
+            fs::write(&temporary_path, json).and_then(|()| fs::rename(&temporary_path, path))
+        {
             let _ = fs::remove_file(temporary_path);
             return Err(error);
         }
@@ -156,7 +158,10 @@ mod tests {
             super::CollapseState::load_from(&path).expect("load state file"),
             state
         );
-        assert!(!path.with_extension("json.tmp").exists());
+        let files = std::fs::read_dir(&directory)
+            .expect("list test directory")
+            .count();
+        assert_eq!(files, 1);
 
         std::fs::remove_dir_all(directory).expect("remove test directory");
     }

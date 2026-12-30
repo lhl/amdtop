@@ -193,7 +193,7 @@ fn run(terminal: &mut Tui, app: &mut App) -> io::Result<()> {
             if app.show_help && closes_help(&key) {
                 app.show_help = false;
             } else if is_quit_key(&key) {
-                app.save_state()?;
+                app.save_state();
                 return Ok(());
             } else if is_device_refresh_key(&key) {
                 app.refresh_devices();
@@ -201,15 +201,15 @@ fn run(terminal: &mut Tui, app: &mut App) -> io::Result<()> {
                 match key.code {
                     KeyCode::Tab => app.next_section(),
                     KeyCode::BackTab => app.prev_section(),
-                    KeyCode::Char(' ') | KeyCode::Enter => app.toggle_collapse()?,
-                    KeyCode::Char('t') => app.cycle_theme(true)?,
-                    KeyCode::Char('T') => app.cycle_theme(false)?,
-                    KeyCode::Char('b') => app.cycle_block(true)?,
-                    KeyCode::Char('B') => app.cycle_block(false)?,
-                    KeyCode::Char('s') => app.cycle_sort_key(true)?,
-                    KeyCode::Char('S') => app.cycle_sort_key(false)?,
-                    KeyCode::Char('d') => app.toggle_sort_dir()?,
-                    KeyCode::Char('g') => app.toggle_background()?,
+                    KeyCode::Char(' ') | KeyCode::Enter => app.toggle_collapse(),
+                    KeyCode::Char('t') => app.cycle_theme(true),
+                    KeyCode::Char('T') => app.cycle_theme(false),
+                    KeyCode::Char('b') => app.cycle_block(true),
+                    KeyCode::Char('B') => app.cycle_block(false),
+                    KeyCode::Char('s') => app.cycle_sort_key(true),
+                    KeyCode::Char('S') => app.cycle_sort_key(false),
+                    KeyCode::Char('d') => app.toggle_sort_dir(),
+                    KeyCode::Char('g') => app.toggle_background(),
                     KeyCode::Char('?') => app.show_help = true,
                     KeyCode::Up | KeyCode::Char('k') => app.process_scroll.up(1),
                     KeyCode::Down | KeyCode::Char('j') => app.process_scroll.down(1),
