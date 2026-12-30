@@ -221,7 +221,6 @@ fn run(terminal: &mut Tui, app: &mut App) -> io::Result<()> {
             if app.show_help && closes_help(&key) {
                 app.show_help = false;
             } else if is_quit_key(&key) {
-                app.save_state();
                 return Ok(());
             } else if !app.show_help {
                 handle_key(app, &key);

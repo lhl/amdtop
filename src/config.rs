@@ -32,7 +32,7 @@ pub struct CollapseState {
     pub transparent: bool,
 }
 
-fn state_path() -> Option<PathBuf> {
+pub fn state_path() -> Option<PathBuf> {
     let xdg_config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
     let home = std::env::var_os("HOME").map(PathBuf::from);
     state_path_from(xdg_config.as_deref(), home.as_deref())
@@ -50,25 +50,12 @@ fn state_path_from(
 }
 
 impl CollapseState {
-    pub fn load() -> Self {
-        state_path()
-            .and_then(|path| Self::load_from(&path).ok())
-            .unwrap_or_default()
-    }
-
-    fn load_from(path: &std::path::Path) -> io::Result<Self> {
+    pub fn load_from(path: &std::path::Path) -> io::Result<Self> {
         let json = fs::read(path)?;
         serde_json::from_slice(&json).map_err(io::Error::other)
     }
 
-    pub fn save(&self) -> io::Result<()> {
-        match state_path() {
-            Some(path) => self.save_to(&path),
-            None => Ok(()),
-        }
-    }
-
-    fn save_to(&self, path: &std::path::Path) -> io::Result<()> {
+    pub fn save_to(&self, path: &std::path::Path) -> io::Result<()> {
         if let Some(directory) = path.parent() {
             fs::create_dir_all(directory)?;
         }

@@ -12,7 +12,7 @@ use libamdgpu_top::AMDGPU::ASIC_NAME;
 use libamdgpu_top::app::{AppAmdgpuTop, AppOption};
 use libamdgpu_top::{DevicePath, GetNpuMetrics, stat};
 
-use crate::config::CollapseState;
+use crate::config::{self, CollapseState};
 use crate::cpu::{CpuSampler, SystemMem, cpu_model};
 use crate::history::History;
 use crate::scroll::Scroll;
@@ -76,6 +76,7 @@ pub struct App {
     pub mem: SystemMem,
     process_rss_kb: HashMap<i32, u64>,
     pub collapse: CollapseState,
+    state_path: Option<PathBuf>,
     pub section: Section,
     pub hist_cpu: History,
     pub hist_npu: History,
@@ -168,15 +169,38 @@ fn corrected_activity(
 
 impl App {
     pub fn init() -> Self {
+        let state_path = config::state_path();
+        let state = state_path
+            .as_deref()
+            .and_then(|path| CollapseState::load_from(path).ok())
+            .unwrap_or_default();
+        Self::new(discover_devices(), state, state_path)
+    }
+
+    /// An app with no devices that does not touch the user's settings.
+    #[cfg(test)]
+    pub fn without_devices(state_path: Option<PathBuf>) -> Self {
+        let devices = DiscoveredDevices {
+            gpus: Vec::new(),
+            process_device_paths: Vec::new(),
+            npu_info: None,
+        };
+        Self::new(devices, CollapseState::default(), state_path)
+    }
+
+    fn new(
+        devices: DiscoveredDevices,
+        collapse: CollapseState,
+        state_path: Option<PathBuf>,
+    ) -> Self {
         let DiscoveredDevices {
             gpus,
             process_device_paths,
             npu_info,
-        } = discover_devices();
+        } = devices;
         let has_npu = npu_info.is_some();
         let process_index_sender = spawn_process_index_thread(process_device_paths);
 
-        let collapse = CollapseState::load();
         let theme_name = if collapse.theme.is_empty() {
             DEFAULT_THEME.to_string()
         } else {
@@ -193,6 +217,7 @@ impl App {
             mem: SystemMem::default(),
             process_rss_kb: HashMap::new(),
             collapse,
+            state_path,
             section: Section::Gpu,
             hist_cpu: History::new(HISTORY_CAPACITY),
             hist_npu: History::new(HISTORY_CAPACITY),
@@ -276,8 +301,8 @@ impl App {
         };
         self.theme_name = self.themes[next].clone();
         self.theme = Theme::load(&self.theme_name);
-        self.collapse.theme = self.theme_name.clone();
-        self.save_state();
+        let theme = self.theme_name.clone();
+        self.change_state(|state| state.theme.clone_from(&theme));
     }
 
     pub fn cycle_block(&mut self, forward: bool) {
@@ -287,13 +312,13 @@ impl App {
         } else {
             (self.block_style + len - 1) % len
         };
-        self.collapse.block_style = self.block_style;
-        self.save_state();
+        let block_style = self.block_style;
+        self.change_state(|state| state.block_style = block_style);
     }
 
     pub fn toggle_background(&mut self) {
-        self.collapse.transparent = !self.collapse.transparent;
-        self.save_state();
+        let transparent = !self.collapse.transparent;
+        self.change_state(|state| state.transparent = transparent);
     }
 
     pub fn block_style_name(&self) -> &'static str {
@@ -309,16 +334,21 @@ impl App {
         };
         self.process_sort_desc = sorts_descending(self.process_sort_key);
         self.process_scroll.home();
-        self.collapse.process_sort_key = self.process_sort_key;
-        self.collapse.process_sort_desc = self.process_sort_desc;
-        self.save_state();
+        self.save_sort();
     }
 
     pub fn toggle_sort_dir(&mut self) {
         self.process_sort_desc = !self.process_sort_desc;
         self.process_scroll.home();
-        self.collapse.process_sort_desc = self.process_sort_desc;
-        self.save_state();
+        self.save_sort();
+    }
+
+    fn save_sort(&mut self) {
+        let (key, desc) = (self.process_sort_key, self.process_sort_desc);
+        self.change_state(|state| {
+            state.process_sort_key = key;
+            state.process_sort_desc = desc;
+        });
     }
 
     pub fn active_apps(&self) -> impl Iterator<Item = &AppAmdgpuTop> {
@@ -417,11 +447,19 @@ impl App {
         self.process_rss_kb.get(&pid).copied()
     }
 
-    pub fn save_state(&mut self) {
+    /// Apply a change here and to the saved settings, leaving other saved
+    /// settings as another instance may have set them.
+    fn change_state(&mut self, change: impl Fn(&mut CollapseState)) {
+        change(&mut self.collapse);
         self.notice = self
-            .collapse
-            .save()
-            .err()
+            .state_path
+            .as_deref()
+            .and_then(|path| {
+                let mut saved =
+                    CollapseState::load_from(path).unwrap_or_else(|_| self.collapse.clone());
+                change(&mut saved);
+                saved.save_to(path).err()
+            })
             .map(|error| format!("settings not saved: {error}"));
     }
 
@@ -446,13 +484,14 @@ impl App {
     }
 
     pub fn toggle_collapse(&mut self) {
-        match self.section {
-            Section::Cpu => self.collapse.cpu = !self.collapse.cpu,
-            Section::Gpu => self.collapse.gpu = !self.collapse.gpu,
-            Section::Npu => self.collapse.npu = !self.collapse.npu,
-            Section::Processes => self.collapse.processes = !self.collapse.processes,
-        }
-        self.save_state();
+        let section = self.section;
+        let collapsed = !self.is_collapsed(section);
+        self.change_state(|state| match section {
+            Section::Cpu => state.cpu = collapsed,
+            Section::Gpu => state.gpu = collapsed,
+            Section::Npu => state.npu = collapsed,
+            Section::Processes => state.processes = collapsed,
+        });
     }
 
     pub fn is_collapsed(&self, s: Section) -> bool {
@@ -890,9 +929,9 @@ mod tests {
     use libamdgpu_top::stat::GpuActivity;
 
     use super::{
-        FdinfoProbe, GpuMemory, NpuFirmware, NpuInfo, NpuTelemetry, PROCESS_COLUMNS,
-        activate_if_awake, can_open, corrected_activity, list_devices, npu_busy, pair_by_key,
-        parse_fdinfo_probe, parse_process_rss_kb, same_npu_device,
+        App, CollapseState, FdinfoProbe, GpuMemory, NpuFirmware, NpuInfo, NpuTelemetry,
+        PROCESS_COLUMNS, activate_if_awake, can_open, corrected_activity, list_devices, npu_busy,
+        pair_by_key, parse_fdinfo_probe, parse_process_rss_kb, same_npu_device,
         send_process_targets_after_activation, sorts_descending,
     };
 
@@ -914,6 +953,29 @@ mod tests {
         }
         remove_dir(&directory).expect("remove test directory");
         assert!(list_devices(&directory, || vec![1]).is_empty());
+    }
+
+    #[test]
+    fn instances_keep_each_others_settings() {
+        let directory =
+            std::env::temp_dir().join(format!("amdtop-instances-test-{}", std::process::id()));
+        let path = directory.join("state.json");
+        let mut a = App::without_devices(Some(path.clone()));
+        let mut b = App::without_devices(Some(path.clone()));
+
+        a.toggle_background();
+        a.cycle_sort_key(true);
+        b.cycle_block(true);
+        b.toggle_collapse();
+
+        let saved = CollapseState::load_from(&path).expect("load saved settings");
+        assert!(saved.transparent);
+        assert_eq!(saved.process_sort_key, 1);
+        assert_eq!(saved.block_style, 1);
+        assert!(saved.gpu);
+        // B keeps its own view of what A changed.
+        assert!(!b.collapse.transparent);
+        std::fs::remove_dir_all(directory).expect("remove test directory");
     }
 
     #[test]
