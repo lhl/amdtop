@@ -7,7 +7,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Row, Table};
 
 use crate::app::{App, PROCESS_COLUMNS, Section};
-use crate::theme::SectionBox;
+use crate::theme::{SectionBox, Theme};
 
 use super::section_block;
 
@@ -44,49 +44,84 @@ pub(super) fn draw(f: &mut Frame, area: Rect, app: &mut App) {
     let mut rows = collect_process_rows(app);
     sort_process_rows(&mut rows, app.process_sort_key, app.process_sort_desc);
 
-    let header = Row::new(header_cells(app.process_sort_key, app.process_sort_desc)).style(
+    let visible = &rows[first..(first + page).min(rows.len())];
+    draw_table(
+        f,
+        inner,
+        &app.theme,
+        visible,
+        app.process_sort_key,
+        app.process_sort_desc,
+    );
+}
+
+fn draw_table(
+    f: &mut Frame,
+    area: Rect,
+    theme: &Theme,
+    rows: &[ProcessRow],
+    sort_key: usize,
+    desc: bool,
+) {
+    let columns = table_columns(area.width, sort_key);
+    let pick = |cells: Vec<String>| {
+        Row::new(
+            columns
+                .iter()
+                .map(|&(column, _)| cells[column].clone())
+                .collect::<Vec<_>>(),
+        )
+    };
+    let header = pick(header_cells(sort_key, desc)).style(
         Style::default()
-            .fg(app.theme.proc_misc())
+            .fg(theme.proc_misc())
             .add_modifier(Modifier::BOLD),
     );
-    let table_rows: Vec<Row> = rows
-        .iter()
-        .map(|row| {
-            let gpu_activity = row.gfx.max(row.compute).max(row.dma).clamp(0, 100) as f64;
-            Row::new(vec![
-                row.gpu.to_string(),
-                row.pid.to_string(),
-                row.name.chars().take(24).collect::<String>(),
-                fmt_kib(row.rss_kb),
-                fmt_kib(Some(row.vram_kib)),
-                fmt_kib(Some(row.gtt_kib)),
-                row.gfx.to_string(),
-                row.compute.to_string(),
-                row.dma.to_string(),
-                row.cpu.to_string(),
-            ])
-            .style(Style::default().fg(app.theme.process().sample(gpu_activity / 100.0)))
-        })
-        .skip(first)
-        .take(page)
-        .collect();
-    let table = Table::new(
-        table_rows,
-        [
-            Constraint::Length(4),
-            Constraint::Length(7),
-            Constraint::Min(20),
-            Constraint::Length(8),
-            Constraint::Length(8),
-            Constraint::Length(8),
-            Constraint::Length(6),
-            Constraint::Length(7),
-            Constraint::Length(6),
-            Constraint::Length(6),
-        ],
-    )
-    .header(header);
-    f.render_widget(table, inner);
+    let table_rows = rows.iter().map(|row| {
+        let gpu_activity = row.gfx.max(row.compute).max(row.dma).clamp(0, 100) as f64;
+        pick(vec![
+            row.gpu.to_string(),
+            row.pid.to_string(),
+            row.name.chars().take(24).collect::<String>(),
+            fmt_kib(row.rss_kb),
+            fmt_kib(Some(row.vram_kib)),
+            fmt_kib(Some(row.gtt_kib)),
+            row.gfx.to_string(),
+            row.compute.to_string(),
+            row.dma.to_string(),
+            row.cpu.to_string(),
+        ])
+        .style(Style::default().fg(theme.process().sample(gpu_activity / 100.0)))
+    });
+    let widths = columns.iter().map(|&(_, width)| Constraint::Length(width));
+    f.render_widget(Table::new(table_rows, widths).header(header), area);
+}
+
+/// The columns that fit, as `PROCESS_COLUMNS` indices and widths. NAME takes
+/// the spare width; when it gets too narrow, other columns are dropped.
+fn table_columns(width: u16, sort_key: usize) -> Vec<(usize, u16)> {
+    const NAME: usize = 2;
+    const MIN_NAME: u16 = 15;
+    const WIDE: [u16; 10] = [4, 7, 20, 8, 8, 8, 6, 7, 6, 6];
+    const COMPACT: [u16; 10] = [4, 7, MIN_NAME, 7, 7, 7, 5, 6, 5, 5];
+    // DMA%, CPU%, MEM, COMP%, GTT, GFX%, VRAM.
+    const DROP_ORDER: [usize; 7] = [8, 9, 3, 7, 5, 6, 4];
+
+    let total =
+        |columns: &[(usize, u16)]| columns.iter().map(|&(_, width)| width + 1).sum::<u16>() - 1;
+    let mut columns: Vec<_> = WIDE.into_iter().enumerate().collect();
+    if total(&columns) > width {
+        columns = COMPACT.into_iter().enumerate().collect();
+    }
+    for dropped in DROP_ORDER {
+        if total(&columns) <= width {
+            break;
+        }
+        columns.retain(|&(column, _)| column != dropped || column == sort_key);
+    }
+    let others = total(&columns) - columns[NAME].1;
+    columns[NAME].1 = width.saturating_sub(others);
+    columns
 }
 
 /// One flattened process-table row. Collecting into plain structs lets the
@@ -192,7 +227,89 @@ fn fmt_kib(kib: Option<u64>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{ProcessRow, fmt_kib, header_cells, process_title, sort_process_rows};
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    use super::{ProcessRow, draw_table, fmt_kib, header_cells, process_title, sort_process_rows};
+    use crate::theme::{DEFAULT_THEME, Theme};
+
+    /// The header and one row of large values, split into cells.
+    fn render_large_values(terminal_width: u16, sort_key: usize) -> [Vec<String>; 2] {
+        let row = ProcessRow {
+            gpu: 10,
+            pid: 4_194_304,
+            name: "fifteen-letters".into(),
+            rss_kb: Some(1000 << 10),
+            vram_kib: 117 << 20,
+            gtt_kib: 1023 << 10,
+            gfx: 100,
+            compute: 100,
+            dma: 100,
+            cpu: 3200,
+        };
+        let backend = TestBackend::new(terminal_width - 2, 2);
+        let mut terminal = Terminal::new(backend).expect("test terminal");
+        let theme = Theme::load(DEFAULT_THEME);
+        terminal
+            .draw(|f| draw_table(f, f.area(), &theme, &[row], sort_key, true))
+            .expect("draw process table");
+        let buffer = terminal.backend().buffer();
+        [0, 1].map(|y| {
+            let line: String = (0..buffer.area.width)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect();
+            line.split_whitespace().map(str::to_string).collect()
+        })
+    }
+
+    #[test]
+    fn every_column_is_shown_in_full_at_80_columns() {
+        for width in [80, 90, 91, 120] {
+            let [header, values] = render_large_values(width, 7);
+            assert_eq!(header, header_cells(7, true), "{width}");
+            assert_eq!(
+                values,
+                [
+                    "10",
+                    "4194304",
+                    "fifteen-letters",
+                    "1000M",
+                    "117.0G",
+                    "1023M",
+                    "100",
+                    "100",
+                    "100",
+                    "3200"
+                ],
+                "{width}"
+            );
+        }
+    }
+
+    #[test]
+    fn narrow_tables_drop_columns_instead_of_cutting_numbers() {
+        let [header, values] = render_large_values(60, 9);
+        assert_eq!(
+            header,
+            ["GPU", "PID", "NAME", "VRAM", "GTT", "GFX%", "CPU%▼"]
+        );
+        assert_eq!(
+            values,
+            [
+                "10",
+                "4194304",
+                "fifteen-letters",
+                "117.0G",
+                "1023M",
+                "100",
+                "3200"
+            ]
+        );
+
+        let [header, values] = render_large_values(40, 1);
+        assert_eq!(header, ["GPU", "PID▼", "NAME", "VRAM"]);
+        assert_eq!(values[1], "4194304");
+    }
 
     fn test_row(pid: i32, vram_kib: u64, name: &str, rss_kb: Option<u64>) -> ProcessRow {
         ProcessRow {

@@ -170,7 +170,7 @@ pub(super) fn draw(f: &mut Frame, area: Rect, app: &App) {
         rows,
         [
             Constraint::Length(8),
-            Constraint::Min(20),
+            Constraint::Fill(1),
             Constraint::Length(5),
             Constraint::Length(10),
             Constraint::Length(6),
