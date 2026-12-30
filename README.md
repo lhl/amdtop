@@ -121,9 +121,10 @@ system-wide numbering. Use the displayed PCI BDF as the authoritative mapping.
 | `Space` / `Enter` | collapse / expand the focused section |
 | `t` / `T` | next / previous theme |
 | `b` / `B` | next / previous gauge block style |
+| `g` | toggle the theme background (off shows the terminal's own) |
 
-Section collapse state, the selected theme, and the gauge block style all
-persist across runs.
+Section collapse state, the selected theme, the gauge block style, and the
+background setting all persist across runs.
 
 ## Configuration
 

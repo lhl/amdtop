@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Toggle the theme background with `g` to keep the terminal's own background,
+  including transparency, with any theme.
 - Report the platform fan's measured speed in the CPU stats row, read from the
   embedded controller's hwmon device, because APUs such as Strix Halo expose no
   tachometer of their own.

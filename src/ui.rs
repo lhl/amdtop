@@ -8,7 +8,7 @@
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::symbols::border;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
@@ -24,7 +24,7 @@ mod processes;
 
 pub fn draw(f: &mut Frame, app: &App) {
     let area = f.area();
-    if let Some(bg) = app.theme.main_bg() {
+    if let Some(bg) = page_background(app.theme.main_bg(), app.collapse.transparent) {
         f.render_widget(Block::default().style(Style::default().bg(bg)), area);
     }
 
@@ -45,6 +45,11 @@ pub fn draw(f: &mut Frame, app: &App) {
     }
     processes::draw(f, chunks[idx], app);
     draw_footer(f, chunks[chunks.len() - 1], app);
+}
+
+/// The page background to paint, or `None` to show the terminal's own.
+fn page_background(theme_bg: Option<Color>, transparent: bool) -> Option<Color> {
+    theme_bg.filter(|_| !transparent)
 }
 
 fn build_constraints(app: &App) -> Vec<Constraint> {
@@ -202,6 +207,8 @@ fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
                 .add_modifier(Modifier::BOLD)
                 .bg(bg),
         ),
+        Span::styled(" g ", key),
+        Span::styled("background ", lbl),
     ];
     f.render_widget(
         Paragraph::new(Line::from(spans)).style(Style::default().bg(bg)),
@@ -211,7 +218,17 @@ fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
 
 #[cfg(test)]
 mod tests {
-    use super::{civil, collapse_indicator};
+    use ratatui::style::Color;
+
+    use super::{civil, collapse_indicator, page_background};
+
+    #[test]
+    fn transparency_overrides_the_theme_background() {
+        let theme_bg = Some(Color::Rgb(1, 2, 3));
+        assert_eq!(page_background(theme_bg, false), theme_bg);
+        assert_eq!(page_background(theme_bg, true), None);
+        assert_eq!(page_background(None, false), None);
+    }
 
     #[test]
     fn civil_converts_known_utc_timestamps() {

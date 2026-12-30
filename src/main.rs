@@ -201,6 +201,7 @@ fn run(terminal: &mut Tui, app: &mut App) -> io::Result<()> {
                     KeyCode::Char('T') => app.cycle_theme(false)?,
                     KeyCode::Char('b') => app.cycle_block(true)?,
                     KeyCode::Char('B') => app.cycle_block(false)?,
+                    KeyCode::Char('g') => app.toggle_background()?,
                     _ => {}
                 }
             }

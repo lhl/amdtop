@@ -20,6 +20,9 @@ pub struct CollapseState {
     /// Persisted gauge block-style index.
     #[serde(default)]
     pub block_style: usize,
+    /// Leave the terminal's own background instead of painting the theme's.
+    #[serde(default)]
+    pub transparent: bool,
 }
 
 fn state_path() -> Option<PathBuf> {
@@ -106,6 +109,7 @@ mod tests {
         assert!(state.cpu);
         assert_eq!(state.theme, "");
         assert_eq!(state.block_style, 0);
+        assert!(!state.transparent);
     }
 
     #[test]
@@ -117,6 +121,7 @@ mod tests {
             processes: false,
             theme: "onedark".into(),
             block_style: 2,
+            transparent: true,
         };
 
         let json = serde_json::to_string(&state).expect("serialize state");

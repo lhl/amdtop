@@ -263,6 +263,12 @@ impl App {
         self.save_state()
     }
 
+    /// Switch between the theme's background and the terminal's own.
+    pub fn toggle_background(&mut self) -> std::io::Result<()> {
+        self.collapse.transparent = !self.collapse.transparent;
+        self.save_state()
+    }
+
     pub fn block_style_name(&self) -> &'static str {
         crate::gauge::block_style(self.block_style).name
     }
