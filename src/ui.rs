@@ -271,11 +271,65 @@ fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
 
 #[cfg(test)]
 mod tests {
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use ratatui::layout::Rect;
     use ratatui::style::Color;
 
-    use ratatui::layout::Rect;
+    use crate::app::{App, NpuInfo};
 
-    use super::{Sections, civil, collapse_indicator, page_background, section_heights, stack};
+    use super::{
+        Sections, civil, collapse_indicator, draw, page_background, section_heights, stack,
+    };
+
+    fn render(app: &mut App, width: u16, height: u16) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test terminal");
+        terminal.draw(|f| draw(f, app)).expect("draw UI");
+        let buffer = terminal.backend().buffer();
+        (0..height)
+            .map(|y| {
+                (0..width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+                    + "\n"
+            })
+            .collect()
+    }
+
+    /// An NPU whose driver has fdinfo, but no GPU backend to read it.
+    fn app_with_unmonitored_npu() -> App {
+        let mut app = App::without_devices(None);
+        app.has_npu = true;
+        app.npu_info = Some(NpuInfo {
+            name: "NPU Strix Halo".into(),
+            bdf: "0000:c6:00.1".into(),
+            fw_version: None,
+            fdinfo_supported: true,
+            engine_counter: true,
+        });
+        app
+    }
+
+    #[test]
+    fn unmonitored_npu_does_not_claim_zero_contexts() {
+        let mut app = app_with_unmonitored_npu();
+        let screen = render(&mut app, 100, 40);
+        assert!(screen.contains(" NPU contexts unavailable "), "{screen}");
+        assert!(!screen.contains("no active NPU contexts"), "{screen}");
+        assert!(!screen.contains("NPU NPU"), "{screen}");
+
+        app.collapse.npu = true;
+        let screen = render(&mut app, 100, 40);
+        assert!(screen.contains("telemetry unavailable"), "{screen}");
+        assert!(!screen.contains("0 contexts"), "{screen}");
+    }
+
+    #[test]
+    fn missing_cpu_sensors_do_not_show_zero_ghz() {
+        let screen = render(&mut App::without_devices(None), 100, 40);
+        assert!(!screen.contains("GHz"), "{screen}");
+        assert!(screen.contains(" —  —  —  load"), "{screen}");
+    }
 
     /// Strix Halo: 32 threads, one GPU, one NPU.
     const STRIX_HALO: Sections = Sections {

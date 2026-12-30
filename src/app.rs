@@ -355,6 +355,11 @@ impl App {
         self.gpus.iter().filter_map(|gpu| gpu.app.as_ref())
     }
 
+    /// The backend reads NPU fdinfo only through an active APU device.
+    pub fn npu_sampled(&self) -> bool {
+        self.active_apps().any(|app| app.xdna_device_path.is_some())
+    }
+
     pub fn sample(&mut self, interval: Duration) {
         let mut device_activated = false;
         for gpu in &mut self.gpus {
@@ -415,9 +420,8 @@ impl App {
         let firmware = self
             .active_apps()
             .find_map(|app| app.stat.metrics.as_ref()?.get_npu_metrics());
-        // Without a sampled XDNA device the counter exists but nobody reads it.
-        let engine_counter = self.npu_info.as_ref().is_some_and(|n| n.engine_counter)
-            && self.active_apps().any(|app| app.xdna_device_path.is_some());
+        let engine_counter =
+            self.npu_info.as_ref().is_some_and(|n| n.engine_counter) && self.npu_sampled();
         let (busy, telemetry) = npu_busy(
             engine_counter,
             npu_sum,

@@ -29,8 +29,8 @@ pub(super) fn draw(f: &mut Frame, area: Rect, app: &App) {
         } else {
             Span::styled(" N/A ", Style::default().fg(app.theme.inactive_fg()))
         };
-        let status = if fdinfo_supported {
-            format!("{} contexts  ", npu_ctx_count(app))
+        let status = if fdinfo_supported && app.npu_sampled() {
+            format!("{}  ", context_text(npu_ctx_count(app)))
         } else if has_busy {
             format!("{}  ", telemetry_label(app.npu_telemetry, fdinfo_supported))
         } else {
@@ -60,7 +60,9 @@ pub(super) fn draw(f: &mut Frame, area: Rect, app: &App) {
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled(
-                npu.map_or("XDNA", |npu| npu.name.as_str()),
+                npu.map_or("XDNA", |npu| {
+                    npu.name.strip_prefix("NPU ").unwrap_or(&npu.name)
+                }),
                 Style::default().fg(app.theme.title()),
             ),
         ])),
@@ -146,8 +148,10 @@ pub(super) fn draw(f: &mut Frame, area: Rect, app: &App) {
         .collect();
 
     if rows.is_empty() {
-        let msg = if fdinfo_supported {
+        let msg = if fdinfo_supported && app.npu_sampled() {
             " no active NPU contexts "
+        } else if fdinfo_supported {
+            " NPU contexts unavailable "
         } else {
             " NPU present; amdxdna fdinfo telemetry unavailable "
         };
@@ -216,6 +220,10 @@ pub(super) fn process_count(app: &App) -> usize {
         .sum()
 }
 
+fn context_text(count: usize) -> String {
+    format!("{count} context{}", if count == 1 { "" } else { "s" })
+}
+
 fn npu_ctx_count(app: &App) -> usize {
     app.active_apps()
         .flat_map(|a| &a.stat.xdna_fdinfo.proc_usage)
@@ -225,7 +233,7 @@ fn npu_ctx_count(app: &App) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{firmware_text, process_npu_text, telemetry_label};
+    use super::{context_text, firmware_text, process_npu_text, telemetry_label};
     use crate::app::{NpuFirmware, NpuTelemetry};
 
     #[test]
@@ -255,6 +263,13 @@ mod tests {
         assert_eq!(process_npu_text(true, -1), "0");
         // Memory-only fdinfo cannot attribute NPU time to a context.
         assert_eq!(process_npu_text(false, 0), "N/A");
+    }
+
+    #[test]
+    fn context_count_is_singular_for_one() {
+        assert_eq!(context_text(0), "0 contexts");
+        assert_eq!(context_text(1), "1 context");
+        assert_eq!(context_text(2), "2 contexts");
     }
 
     #[test]

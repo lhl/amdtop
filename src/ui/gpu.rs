@@ -433,7 +433,11 @@ fn power_text(average_watts: Option<u32>, cap_watts: Option<u32>) -> String {
 
 fn gpu_clocks_fan(a: &libamdgpu_top::app::AppAmdgpuTop) -> (String, String, String) {
     let Some(s) = a.stat.sensors.as_ref() else {
-        return ("sclk -".into(), "mclk -".into(), "fan -".into());
+        return (
+            "sclk -".into(),
+            "mclk -".into(),
+            fan_text(None, a.device_info.is_apu),
+        );
     };
     let sclk = s
         .sclk
@@ -441,10 +445,17 @@ fn gpu_clocks_fan(a: &libamdgpu_top::app::AppAmdgpuTop) -> (String, String, Stri
     let mclk = s
         .mclk
         .map_or("mclk -".into(), |value| format!("mclk {value}M"));
-    let fan = s
-        .fan_rpm
-        .map_or("fan -".into(), |value| format!("fan {value}r"));
+    let fan = fan_text(s.fan_rpm, a.device_info.is_apu);
     (sclk, mclk, fan)
+}
+
+/// APUs have no fan of their own; the CPU section shows the system fan.
+fn fan_text(rpm: Option<u32>, is_apu: bool) -> String {
+    match rpm {
+        Some(rpm) => format!("fan {rpm}r"),
+        None if is_apu => String::new(),
+        None => "fan -".into(),
+    }
 }
 
 fn gpu_memory_bandwidth(a: &libamdgpu_top::app::AppAmdgpuTop) -> String {
@@ -532,10 +543,17 @@ mod tests {
     use crate::theme::{DEFAULT_THEME, Theme};
 
     use super::{
-        ThermalMetric, UsagePanel, effective_power_cap, fmt_bandwidth_rate, fmt_bytes,
+        ThermalMetric, UsagePanel, effective_power_cap, fan_text, fmt_bandwidth_rate, fmt_bytes,
         memory_bandwidth_text, pcie_link_text, power_text, short_name, thermal_metrics,
         unavailable_detail, unavailable_status,
     };
+
+    #[test]
+    fn only_discrete_gpus_show_a_missing_fan() {
+        assert_eq!(fan_text(Some(1200), false), "fan 1200r");
+        assert_eq!(fan_text(None, false), "fan -");
+        assert_eq!(fan_text(None, true), "");
+    }
 
     #[test]
     fn maximum_pcie_link_uses_compact_identity_text() {

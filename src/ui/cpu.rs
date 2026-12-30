@@ -74,13 +74,19 @@ pub(super) fn draw(f: &mut Frame, area: Rect, app: &App) {
                 .map(|core| core.cur)
                 .max()
         })
-        .unwrap_or(0);
+        .filter(|&mhz| mhz > 0);
     let package_power = cpu_sensors
         .and_then(|sensors| sensors.average_power.as_ref())
         .map(|power| power.value);
     let mut spans = vec![
         Span::styled(
-            format!(" {:.2} GHz ", f64::from(freq) / 1000.0),
+            format!(
+                " {} ",
+                freq.map_or_else(
+                    || "—".into(),
+                    |mhz| format!("{:.2} GHz", f64::from(mhz) / 1000.0)
+                )
+            ),
             Style::default().fg(app.theme.clock()),
         ),
         Span::styled(
