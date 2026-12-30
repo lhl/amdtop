@@ -168,6 +168,24 @@ User themes are loaded from `$XDG_CONFIG_HOME/amdtop/themes/` and
 with the same name as a bundled theme overrides it. See
 [the native theme format](docs/THEMES.md) for the complete schema and examples.
 
+### Transparent background
+
+Press `g` to keep the terminal's own background, including any transparency,
+with any theme. The footer bar keeps its theme color. The setting persists
+across runs.
+
+A theme can also do this itself. The bundled `adapta`, `flat-remix`, and
+`matcha-dark-sea` themes use the terminal background, and so can a custom theme
+such as `~/.config/amdtop/themes/transparent.toml`, which otherwise inherits the
+Tokyo Night defaults:
+
+```toml
+schema = 1
+
+[ui]
+background = "default"
+```
+
 ## Credits
 
 - AMD GPU telemetry: [`libamdgpu_top`](https://crates.io/crates/libamdgpu_top) by Umio-Yasuno
