@@ -104,7 +104,7 @@ pub(super) fn draw(f: &mut Frame, area: Rect, app: &App) {
     );
 
     f.render_widget(
-        Paragraph::new(Line::from(memory_activity(&app.mem, &app.theme))),
+        Paragraph::new(Line::from(memory_activity(&app.mem, w, &app.theme))),
         rl[4],
     );
 
@@ -254,9 +254,24 @@ fn pressure_color(percent: f64, theme: &Theme) -> Color {
     }
 }
 
+/// The memory row, shortened to fit `width`: first the labels, then without
+/// zram.
+fn memory_activity(mem: &SystemMem, width: usize, theme: &Theme) -> Vec<Span<'static>> {
+    let full = memory_spans(mem, false, true, theme);
+    if Line::from(full.clone()).width() <= width {
+        return full;
+    }
+    let short = memory_spans(mem, true, true, theme);
+    if Line::from(short.clone()).width() <= width {
+        return short;
+    }
+    memory_spans(mem, true, false, theme)
+}
+
 /// Available RAM, highlighted like the clock, then RAM used by zram, stall
-/// time, and swap traffic. The rates come last because their width changes most.
-fn memory_activity(mem: &SystemMem, theme: &Theme) -> Vec<Span<'static>> {
+/// time, and swap traffic. The rates come last because their width changes
+/// most.
+fn memory_spans(mem: &SystemMem, short: bool, zram: bool, theme: &Theme) -> Vec<Span<'static>> {
     let activity = &mem.activity;
     let available = mem
         .mem_avail_kb
@@ -270,11 +285,12 @@ fn memory_activity(mem: &SystemMem, theme: &Theme) -> Vec<Span<'static>> {
         ),
     ];
     let swap = mem.swap_total_kb.is_some_and(|total| total > 0);
-    if let Some(ram) = activity.zram_bytes.filter(|_| swap) {
+    if let Some(ram) = activity.zram_bytes.filter(|_| swap && zram) {
         spans.push(label("  zram ", theme));
         spans.push(value(Some(fmt_bytes(ram)), theme.main_fg(), theme));
     }
-    spans.push(label("  pressure ", theme));
+    let pressure = if short { "  PSI10 " } else { "  pressure " };
+    spans.push(label(pressure, theme));
     spans.push(value(
         activity.pressure.map(|percent| format!("{percent:.1}%")),
         pressure_color(activity.pressure.unwrap_or(0.0), theme),
@@ -282,7 +298,10 @@ fn memory_activity(mem: &SystemMem, theme: &Theme) -> Vec<Span<'static>> {
     ));
     if swap {
         for (name, rate) in [
-            ("  swap in ", activity.swap_rate.map(|rate| rate.incoming)),
+            (
+                if short { "  in " } else { "  swap in " },
+                activity.swap_rate.map(|rate| rate.incoming),
+            ),
             (" out ", activity.swap_rate.map(|rate| rate.outgoing)),
         ] {
             let moving = rate.is_some_and(|rate| rate > 0);
@@ -365,7 +384,7 @@ mod tests {
     fn memory_activity_fits_a_narrow_terminal() {
         let mut memory = busy_memory();
         assert_eq!(
-            text(&memory_activity(&memory, &theme())),
+            text(&memory_activity(&memory, 78, &theme())),
             " avail 15.0G  zram 19.0G  pressure 1.2%  swap in 3M/s out 340K/s"
         );
 
@@ -376,7 +395,20 @@ mod tests {
             incoming: 1023 << 10,
             outgoing: 1023 << 10,
         });
-        assert!(text(&memory_activity(&memory, &theme())).len() <= 78);
+        assert!(text(&memory_activity(&memory, 78, &theme())).len() <= 78);
+    }
+
+    #[test]
+    fn a_narrow_memory_row_keeps_both_swap_rates() {
+        let memory = busy_memory();
+        assert_eq!(
+            text(&memory_activity(&memory, 58, &theme())),
+            " avail 15.0G  zram 19.0G  PSI10 1.2%  in 3M/s out 340K/s"
+        );
+        assert_eq!(
+            text(&memory_activity(&memory, 50, &theme())),
+            " avail 15.0G  PSI10 1.2%  in 3M/s out 340K/s"
+        );
     }
 
     #[test]
@@ -386,7 +418,7 @@ mod tests {
             ..SystemMem::default()
         };
         assert_eq!(
-            text(&memory_activity(&memory, &theme())),
+            text(&memory_activity(&memory, 78, &theme())),
             " avail —  pressure —  swap in — out —"
         );
     }
@@ -399,6 +431,7 @@ mod tests {
                     swap_total_kb: Some(0),
                     ..SystemMem::default()
                 },
+                78,
                 &theme()
             )),
             " avail —  pressure —"
@@ -414,7 +447,7 @@ mod tests {
             incoming: 0,
             outgoing: 3 << 20,
         });
-        let idle = memory_activity(&memory, &theme);
+        let idle = memory_activity(&memory, 78, &theme);
         assert_eq!(color(&idle, " avail "), theme.label());
         assert_eq!(color(&idle, "15.0G"), theme.clock());
         assert_eq!(color(&idle, "0.0%"), theme.label());
@@ -423,7 +456,7 @@ mod tests {
 
         memory.mem_avail_kb = Some(5 << 20);
         memory.activity.pressure = Some(25.0);
-        let stalled = memory_activity(&memory, &theme);
+        let stalled = memory_activity(&memory, 78, &theme);
         assert_eq!(color(&stalled, "5.0G"), theme.critical());
         assert_eq!(color(&stalled, "25.0%"), theme.critical());
     }

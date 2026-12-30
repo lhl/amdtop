@@ -20,7 +20,7 @@ processes may be missing.
 ## Pressure and swap
 
 - **avail**: RAM free for new use without swapping (`MemAvailable`).
-- **pressure**: share of the last 10 seconds in which
+- **pressure** (`PSI10` when narrow): share of the last 10 seconds in which
   at least one task was stalled waiting for memory. From `some avg10` in
   `/proc/pressure/memory`.
 - **swap in/out**: pages moving now. Swap can be full and idle.
