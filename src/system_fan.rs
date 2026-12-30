@@ -138,9 +138,13 @@ fn read_hwmon_sensors(root: &Path) -> Vec<HwmonSensor> {
                 .ok()?
                 .trim()
                 .to_string();
+            // Reading a GPU's sensors can wake it, so skip it before any read.
+            if driver == AMDGPU_HWMON_NAME {
+                return None;
+            }
             let rpm = fan_rpm(&read_fan_inputs(&hwmon_path));
             Some(HwmonSensor {
-                has_fan: hwmon_path.join("fan1_input").is_file(),
+                has_fan: has_fan_input(&hwmon_path),
                 hwmon_path,
                 driver,
                 rpm,
@@ -151,6 +155,14 @@ fn read_hwmon_sensors(root: &Path) -> Vec<HwmonSensor> {
     // Probe order, so the choice does not depend on directory enumeration.
     sensors.sort_by(|left, right| left.hwmon_path.cmp(&right.hwmon_path));
     sensors
+}
+
+fn has_fan_input(hwmon_path: &Path) -> bool {
+    fs::read_dir(hwmon_path).is_ok_and(|entries| {
+        entries
+            .flatten()
+            .any(|entry| is_fan_input(&entry.file_name().to_string_lossy()))
+    })
 }
 
 fn read_fan_inputs(hwmon_path: &Path) -> Vec<(String, String)> {
@@ -170,7 +182,10 @@ fn read_fan_inputs(hwmon_path: &Path) -> Vec<(String, String)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{HwmonSensor, SYSTEM_FAN_DRIVERS, fan_rpm, is_fan_input, select_fan_sensor};
+    use super::{
+        HwmonSensor, SYSTEM_FAN_DRIVERS, fan_rpm, is_fan_input, read_hwmon_sensors,
+        select_fan_sensor,
+    };
 
     fn sensor(driver: &str, has_fan: bool) -> HwmonSensor {
         HwmonSensor {
@@ -198,6 +213,28 @@ mod tests {
 
     fn reading(name: &str, value: &str) -> (String, String) {
         (name.to_string(), value.to_string())
+    }
+
+    #[test]
+    fn discovery_skips_amdgpu_and_accepts_any_fan_channel() {
+        let root = std::env::temp_dir().join(format!("amdtop-hwmon-test-{}", std::process::id()));
+        for (device, driver, input) in [
+            ("hwmon0", "amdgpu", "fan1_input"),
+            ("hwmon1", "nct6775", "fan2_input"),
+        ] {
+            let path = root.join(device);
+            std::fs::create_dir_all(&path).expect("create hwmon device");
+            std::fs::write(path.join("name"), driver).expect("write driver name");
+            std::fs::write(path.join(input), "900\n").expect("write fan input");
+        }
+
+        let sensors = read_hwmon_sensors(&root);
+        std::fs::remove_dir_all(&root).expect("remove test directory");
+
+        assert_eq!(sensors.len(), 1);
+        assert_eq!(sensors[0].driver, "nct6775");
+        assert!(sensors[0].has_fan);
+        assert_eq!(sensors[0].rpm, Some(900));
     }
 
     #[test]
