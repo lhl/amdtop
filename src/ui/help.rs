@@ -52,7 +52,8 @@ pub(super) fn draw(f: &mut Frame, theme: &Theme) {
                 .borders(Borders::ALL)
                 .border_set(border::ROUNDED)
                 .border_style(Style::default().fg(theme.hi_fg()))
-                .title(" Keys "),
+                .title(" Keys ")
+                .title_bottom(Line::from(" Esc to close ").right_aligned()),
         ),
         area,
     );
@@ -91,6 +92,7 @@ mod tests {
             .map(|cell| cell.symbol())
             .collect();
 
+        assert!(text.contains(" Esc to close "));
         for (key, action) in KEYS {
             assert!(text.contains(key), "{key}");
             assert!(text.contains(action), "{action}");
