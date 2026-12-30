@@ -506,10 +506,10 @@ impl Snapshot {
             or_dash(swap.out_bytes_per_second, fmt_rate)
         );
         if let Some(backing) = swap.backing {
-            let _ = write!(text, "  {backing}");
-        }
-        if let Some(ram) = swap.zram_ram_bytes {
-            let _ = write!(text, " using {} RAM", fmt_bytes(ram));
+            let ram = swap
+                .zram_ram_bytes
+                .map_or_else(String::new, |ram| format!(", {} RAM", fmt_bytes(ram)));
+            let _ = write!(text, "  ({backing}{ram})");
         }
         lines.push(text);
         lines
@@ -910,7 +910,7 @@ mod tests {
              CPU   25%  70°C  80W  load 1.00 2.00 3.00  fan 900RPM\n\
              MEM   100.0G / 128.0G  available 28.0G  pressure 10s 0.0%\n      \
              shared 1.0G  cached 2.0G  dirty 0M  /tmp 1.0G/64.0G\n\
-             SWP   4.0G / 8.0G  in 0K/s  out 2K/s  zram using 1.0G RAM\n\
+             SWP   4.0G / 8.0G  in 0K/s  out 2K/s  (zram, 1.0G RAM)\n\
              GPU0  0000:03:00.0  Test APU  50%  VRAM 1.0G / 2.0G  GTT 3.0G / 60.0G  45°C  80W\n\
              GPU1  0000:83:00.0  Test GPU  sleeping\n\
              NPU   0000:04:00.1  Test NPU  12% (gpu_metrics)  clients 1\n\n    \
