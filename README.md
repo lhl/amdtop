@@ -29,15 +29,18 @@ layout.
 - **Adaptive memory-bandwidth telemetry**: shows memory-controller utilization
   where available alongside SoC DRAM read/write throughput on supported APUs
 - **XDNA NPU**: presence detection on `/sys/class/accel`; utilization from `gpu_metrics` or DRM fdinfo; per-context table when the `amdxdna` driver exposes DRM fdinfo telemetry
+- **Memory pressure**: available RAM, stall time (PSI), swap-in/out rates and
+  zram usage ([details](docs/MEMORY.md#pressure-and-swap))
 - **Process table**: per-process resident system memory (`MEM`), VRAM/GTT,
-  and engine usage
+  and engine usage, or swap and 60-second memory growth; GPU clients or all
+  processes
+- **Snapshots**: plain text or JSON for scripts ([details](docs/SNAPSHOT.md))
 - **41 native bundled themes**: available without btop or external data files;
   cycle live with `t`/`T`. Defaults to `tokyo-night`.
 - nvitop-style fixed-track gauges with aligned numeric columns; braille area
   graphs with theme-gradient fills
 
-See the [0.4.0 roadmap](docs/ROADMAP-0.4.0.md) for planned snapshot, memory
-and process features.
+See the [0.5.0 roadmap](docs/ROADMAP-0.5.0.md) for planned features.
 
 ## Install
 
@@ -103,8 +106,12 @@ troubleshooting.
 ## Usage
 
 ```sh
-amdtop
+amdtop            # monitor
+amdtop --print    # one snapshot as text
+amdtop --json     # one snapshot as JSON
 ```
+
+See [Snapshots](docs/SNAPSHOT.md) for sampling options and JSON fields.
 
 ### GPU numbering
 
@@ -125,6 +132,8 @@ system-wide numbering. Use the displayed PCI BDF as the authoritative mapping.
 | `PgUp` / `PgDn`, `Home` / `End` | scroll by page, jump to first / last |
 | `s` / `S` | next / previous process sort column |
 | `d` | reverse process sort |
+| `a` | toggle GPU / all processes |
+| `m` | toggle engine / memory columns |
 | `t` / `T` | next / previous theme |
 | `b` / `B` | next / previous gauge block style |
 | `g` | toggle theme / terminal background |
@@ -132,7 +141,7 @@ system-wide numbering. Use the displayed PCI BDF as the authoritative mapping.
 | `?` | toggle help |
 
 Section collapse state, the selected theme, the gauge block style, the
-background toggle, and the process table sort all persist across runs.
+background toggle, and the process table view and sort all persist across runs.
 
 ## Configuration
 

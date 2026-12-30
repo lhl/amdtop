@@ -1,4 +1,6 @@
-# GPU memory
+# Memory
+
+## GPU
 
 - **VRAM**: dedicated GPU memory. On APUs, system RAM reserved in the BIOS.
 - **GTT**: system RAM the GPU can use, allocated on demand.
@@ -14,3 +16,22 @@ Totals match `mem_info_vram_total` and `mem_info_gtt_total` in sysfs.
 Per-process VRAM and GTT can add up to more than these gauges: shared buffers
 are counted once for each process using them. Without root, other users'
 processes may be missing.
+
+## Pressure and swap
+
+- **pressure 10s** (`PSI10` when narrow): share of the last 10 seconds in which
+  at least one task was stalled waiting for memory. From `some avg10` in
+  `/proc/pressure/memory`.
+- **swap in/out**: pages moving now. Swap can be full and idle.
+- **zram**: compressed swap in RAM. The RAM size shown is what it occupies. Swap
+  rates include zram, so they are not disk I/O.
+
+## Processes
+
+`m` switches to the memory columns:
+
+- **RSS**: resident memory. **SWAP**: memory swapped out.
+- **ΔRSS60**, **ΔGTT60**: change over about 60 seconds, `—` until there is enough
+  history. RSS also grows when pages return from swap.
+
+RSS, VRAM and GTT can overlap. Do not add them together.
